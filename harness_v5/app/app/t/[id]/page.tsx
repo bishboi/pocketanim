@@ -62,6 +62,7 @@ export default function TestPage({ params }: { params: Promise<{ id: string }> }
       <div className="top">
         <a href="/" className="soft">← tests</a>
         <h1>{t.title}</h1>
+        {t.book && <a href={`/b/${t.book.id}`} className="small">from {t.book.title}, p. {t.book.pages}</a>}
         <span className={`chip ${view.status}`}>{view.status}</span>
         <span className="money">{usd(cost)}</span>
         <span style={{ flex: 1 }} />

@@ -76,3 +76,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .tabs button { border-radius: 6px 6px 0 0; }
 .tabs button.on { border-color: var(--accent); }
 .jobs .card + .card { margin-top: 0; }
+.list a.item.sel { border-color: var(--accent); background: var(--panel2); }
+.video-edit { border-top: 1px solid var(--line); padding: 10px 0 4px; }
+.video-edit textarea { margin: 6px 0; font-size: 13px; }
+.upload { display: block; border: 1px dashed var(--line); border-radius: 8px; padding: 12px; text-align: center; cursor: pointer; color: var(--soft); }
+.upload:hover { border-color: var(--accent); color: var(--ink); }
+.upload input { display: none; }

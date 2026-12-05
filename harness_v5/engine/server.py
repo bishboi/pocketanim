@@ -14,6 +14,17 @@ Listens on 127.0.0.1 only (V5_ENGINE_PORT, 8500).
     PUT    /api/tests/<id>/jobs/<jid>/code        {code}: a hand edit, rendered with no model call
     POST   /api/tests/<id>/jobs/<jid>/rate        {rating 1-5, notes}
     GET    /api/summary                           every model across every test
+
+    GET    /api/books                             every book (a PDF read, scripted into narrations)
+    POST   /api/books?name=FILE.pdf               the PDF's bytes as the body: kept and read by Datalab
+    GET    /api/books/<id>                        the book: its sections, scripts, and each video's test
+    DELETE /api/books/<id>                        the book removed (its tests stay)
+    POST   /api/books/<id>/read                   read the PDF again
+    GET    /api/books/<id>/pages?from=A&to=B      the pages' text
+    POST   /api/books/<id>/scripts                {from, to, model, videos, seconds, notes, language}: a script
+    DELETE /api/books/<id>/scripts/<sid>          the script removed
+    PUT    /api/books/<id>/scripts/<sid>/videos/<k>  {title, narration}: a video's narration edited
+    POST   /api/books/<id>/scripts/<sid>/build    {video?, models, voice, quality, prompt?}: tests made from it
 """
 
 from __future__ import annotations
@@ -36,6 +47,8 @@ READ = env.load()
 
 import freeform as F  # noqa: E402
 import tests as T  # noqa: E402
+import books as B  # noqa: E402
+from urllib.parse import parse_qs  # noqa: E402
 
 DEFAULT_MODELS = [m.strip() for m in os.environ.get(
     "V5_MODELS", "openai/gpt-6.2-sol,anthropic/claude-sonnet-5.5,deepseek/deepseek-v4-pro,openai/gpt-6-luna").split(",")
@@ -64,12 +77,19 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def _route(self, method: str) -> None:
-        path = self.path.split("?", 1)[0].rstrip("/")
+        path, _, qs = self.path.partition("?")
+        path = path.rstrip("/")
+        q = {k: v[0] for k, v in parse_qs(qs).items()}
         try:
+            if path.startswith("/api/books"):
+                return self._books(method, path, q)
             if method == "GET" and path == "/api/config":
                 return self._json({"voices": T.voices(), "prompt": F.PROMPT, "models": DEFAULT_MODELS,
                                    "key": bool(os.environ.get("OPENROUTER_API_KEY")), "env_files": READ,
-                                   "python": F.PYTHON, "python_ok": Path(F.PYTHON).exists()})
+                                   "python": F.PYTHON, "python_ok": Path(F.PYTHON).exists(),
+                                   "datalab": bool(os.environ.get("DATALAB_API_KEY", "").strip()),
+                                   "script_model": B.script_model(),
+                                   "languages": [{"code": k, "name": v} for k, v in B.langs.NAMES.items()]})
             if method == "GET" and path == "/api/tests":
                 return self._json(T.all_tests())
             if method == "POST" and path == "/api/tests":
@@ -126,6 +146,49 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             return self._json({"error": str(e)}, 500)
 
+    def _books(self, method: str, path: str, q: dict):
+        if path == "/api/books":
+            if method == "GET":
+                return self._json(B.listing())
+            if method == "POST":
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 200 * 1024 * 1024:
+                    raise ValueError("the PDF is over 200 MB")
+                return self._json(B.add(q.get("name") or "book.pdf", self.rfile.read(n) if n else b""))
+        m = re.fullmatch(r"/api/books/([\w-]+)(/.*)?", path)
+        if not m:
+            return self._json({"error": "not found"}, 404)
+        bid, rest = m.group(1), m.group(2) or ""
+        if not (B.bdir(bid) / "book.json").exists():
+            return self._json({"error": "no such book"}, 404)
+        if rest == "" and method == "GET":
+            return self._json(B.view(bid))
+        if rest == "" and method == "DELETE":
+            B.delete(bid)
+            return self._json({"ok": True})
+        if rest == "/read" and method == "POST":
+            B.reread(bid)
+            return self._json({"ok": True})
+        if rest == "/pages" and method == "GET":
+            return self._json({"text": B.pages_text(bid, int(q.get("from") or 1), int(q.get("to") or 1), 400000)})
+        if rest == "/scripts" and method == "POST":
+            return self._json({"id": B.script(bid, self._body())})
+        m = re.fullmatch(r"/scripts/(\w+)(?:/videos/(\d+)|/(build))?", rest)
+        if m:
+            sid, k, build = m.groups()
+            if k is not None and method == "PUT":
+                b = self._body()
+                B.set_video(bid, sid, int(k), str(b.get("title") or ""), str(b.get("narration") or ""))
+                return self._json({"ok": True})
+            if build and method == "POST":
+                b = self._body()
+                v = b.get("video")
+                return self._json({"tests": B.build(bid, sid, None if v in (None, "") else int(v), b)})
+            if k is None and not build and method == "DELETE":
+                B.delete_script(bid, sid)
+                return self._json({"ok": True})
+        return self._json({"error": "not found"}, 404)
+
     def do_GET(self):
         self._route("GET")
 
@@ -145,6 +208,8 @@ def main() -> None:
     a = ap.parse_args()
     T.RUNS.mkdir(parents=True, exist_ok=True)
     T.restore()
+    B.BOOKS.mkdir(parents=True, exist_ok=True)
+    B.restore()
     print(f"harness v5 engine on http://127.0.0.1:{a.port} (keys from: {', '.join(Path(f).name for f in READ) or 'the environment'})",
           flush=True)
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

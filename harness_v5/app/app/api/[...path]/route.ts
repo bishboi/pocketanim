@@ -5,9 +5,11 @@ export const dynamic = "force-dynamic";
 
 async function forward(req: Request, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params;
-  const url = `${ENGINE}/api/${path.map(encodeURIComponent).join("/")}`;
-  const init: RequestInit = { method: req.method, headers: { "Content-Type": "application/json" }, cache: "no-store" };
-  if (req.method !== "GET" && req.method !== "HEAD") init.body = await req.text();
+  const url = `${ENGINE}/api/${path.map(encodeURIComponent).join("/")}${new URL(req.url).search}`;
+  const type = req.headers.get("content-type") || "application/json";
+  const init: RequestInit = { method: req.method, headers: { "Content-Type": type }, cache: "no-store" };
+  // (bytes as they came: a PDF upload is the body itself)
+  if (req.method !== "GET" && req.method !== "HEAD") init.body = Buffer.from(await req.arrayBuffer());
   try {
     const r = await fetch(url, init);
     return new Response(await r.text(), { status: r.status, headers: { "Content-Type": "application/json" } });

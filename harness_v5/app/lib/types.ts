@@ -8,6 +8,7 @@ export type Job = {
 };
 
 export type Test = {
+  book?: { id: string; title: string; script: string; video: number; pages: string };
   id: string; title: string; created: number; voice_name: string; language: string; quality: string; prompt: string;
   voice: { status: string; seconds?: number; lines?: number; took?: number; error?: string };
   jobs: Job[];
@@ -18,7 +19,23 @@ export type TestView = { test: Test; status: string; narration: string; lines: {
 
 export type TestRow = { id: string; title: string; created: number; status: string; cost: number; models: number; rendered: number };
 
-export type Config = { voices: string[]; prompt: string; models: string[]; key: boolean; env_files: string[]; python: string; python_ok: boolean };
+export type Config = { voices: string[]; prompt: string; models: string[]; key: boolean; env_files: string[]; python: string; python_ok: boolean;
+                       datalab: boolean; script_model: string; languages: { code: string; name: string }[] };
+
+export type BookRow = { id: string; title: string; created: number; pages: number; status: string; cost: number; scripts: number;
+                        videos: number; built: number };
+export type Section = { title: string; level: number; from: number; to: number };
+export type BookVideo = { title: string; narration: string; test: string | null; tests?: string[];
+                          test_info?: { status: string; models: number; rendered: number; cost: number } | null };
+export type Script = { id: string; from: number; to: number; title: string; status: string; started: number; seconds?: number;
+                       error?: string; cost?: number; tokens_in?: number; tokens_out?: number;
+                       settings: { model: string; videos: number; seconds: number; notes: string; language: string };
+                       videos: BookVideo[] };
+export type Book = { id: string; title: string; name: string; created: number; pages: number; status: string; cost: number;
+                     sections: Section[]; scripts: Script[];
+                     read: { status: string; error?: string; cached?: boolean; chars?: number; cost?: number; seconds?: number;
+                             from_headings?: boolean } };
+export type BookView = { book: Book; busy: boolean };
 
 export type ModelInfo = { id: string; name: string; context: number; in: number; out: number };
 

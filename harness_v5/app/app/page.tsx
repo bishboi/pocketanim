@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, ago, usd } from "@/lib/api";
-import type { Config, ModelInfo, Summary, TestRow } from "@/lib/types";
+import type { BookRow, Config, ModelInfo, Summary, TestRow } from "@/lib/types";
 
 const SAMPLE = `How can a pot of boiling water move a train?
 Start with a kettle. When water boils, it turns into steam, and steam takes up far more space than the water did.
@@ -22,6 +22,8 @@ function estimate(m: ModelInfo | undefined, promptChars: number, narrationChars:
 export default function Home() {
   const [config, setConfig] = useState<Config | null>(null);
   const [tests, setTests] = useState<TestRow[]>([]);
+  const [books, setBooks] = useState<BookRow[]>([]);
+  const [uploading, setUploading] = useState(false);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [summary, setSummary] = useState<Summary[]>([]);
   const [tab, setTab] = useState<"new" | "board">("new");
@@ -46,7 +48,10 @@ export default function Home() {
 
   useEffect(() => {
     let stop = false;
-    const load = () => api<TestRow[]>("tests").then((t) => { if (!stop) setTests(t); }).catch(() => {});
+    const load = () => {
+      api<TestRow[]>("tests").then((t) => { if (!stop) setTests(t); }).catch(() => {});
+      api<BookRow[]>("books").then((b) => { if (!stop) setBooks(b); }).catch(() => {});
+    };
     load();
     const id = setInterval(load, 4000);
     return () => { stop = true; clearInterval(id); };
@@ -61,6 +66,21 @@ export default function Home() {
     if (m && !picked.includes(m)) setPicked([...picked, m]);
     setExtra("");
   };
+
+  async function upload(f: File | undefined) {
+    if (!f) return;
+    setErr("");
+    setUploading(true);
+    try {
+      const r = await fetch(`/api/books?name=${encodeURIComponent(f.name)}`, { method: "POST", headers: { "Content-Type": "application/pdf" }, body: f });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || `${r.status}`);
+      window.location.href = `/b/${d.id}`;
+    } catch (e) {
+      setErr((e as Error).message);
+      setUploading(false);
+    }
+  }
 
   async function start() {
     setErr("");
@@ -94,6 +114,28 @@ export default function Home() {
         )}
         {err && <div className="banner">{err}</div>}
         <div className="grid2">
+          <div>
+          <div className="card list">
+            <h2>From a PDF</h2>
+            <p className="soft small" style={{ marginTop: 0 }}>Upload a book or chapter: Datalab reads it, a model writes the transcript of a few
+              short videos from the pages you pick, and each becomes a test.</p>
+            {config && !config.datalab && <p className="small" style={{ color: "var(--warn)" }}>No <code>DATALAB_API_KEY</code> (harness_v5/.env.local): the PDF is read by Datalab.</p>}
+            <label className="upload">
+              <input type="file" accept="application/pdf,.pdf" disabled={uploading} onChange={(e) => upload(e.target.files?.[0])} />
+              {uploading ? "Uploading…" : "Upload a PDF"}
+            </label>
+            {books.map((b) => (
+              <a key={b.id} className="item" href={`/b/${b.id}`}>
+                <div>{b.title}</div>
+                <div className="row small soft" style={{ marginTop: 3 }}>
+                  <span className={`chip ${b.status === "reading" ? "running" : b.status}`}>{b.status}</span>
+                  <span>{b.pages} pages</span>
+                  <span>{b.videos} videos, {b.built} built</span>
+                  <span className="money">{usd(b.cost)}</span>
+                </div>
+              </a>
+            ))}
+          </div>
           <div className="card list">
             <h2>Tests</h2>
             {tests.length === 0 && <p className="soft small">No test yet.</p>}
@@ -108,6 +150,7 @@ export default function Home() {
                 </div>
               </a>
             ))}
+          </div>
           </div>
 
           <div>

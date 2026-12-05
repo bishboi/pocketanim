@@ -105,6 +105,8 @@ def create(body: dict) -> dict:
          "created": time.time(), "voice_name": body.get("voice") or voices()[-1],
          "language": body.get("language") or "en", "quality": body.get("quality") if body.get("quality") in ("l", "m", "h") else "m",
          "prompt": str(body.get("prompt") or "").strip() or F.PROMPT, "voice": {"status": "waiting"},
+         # a long voice made in parts (each written by its own call), `seconds` about each; 0: always one pass
+         "split": {"seconds": _part_seconds(body.get("part_seconds"))},
          "jobs": [{"id": f"j{k + 1}", "model": m, "status": "queued", "attempts": [], "rating": None, "notes": ""}
                   for k, m in enumerate(dict.fromkeys(models))]}
     save(t)
@@ -127,7 +129,8 @@ def _run(tid: str) -> None:
             raise RuntimeError("\n".join((out or "").strip().splitlines()[-8:]) or "the voice failed")
         w = json.loads((d / "words.json").read_text())
         update(tid, lambda t: t.update(voice={"status": "done", "seconds": w["seconds"], "lines": len(w["lines"]),
-                                              "took": round(time.time() - t["voice"]["started"], 1)}))
+                                              "took": round(time.time() - t["voice"]["started"], 1)},
+                                       parts=_split(t, w)))
     except Exception as e:  # noqa: BLE001
         update(tid, lambda t: (t.update(voice={"status": "failed", "error": str(e)[-1500:]}),
                                [j.update(status="failed", error="no voice") for j in t["jobs"]]))
@@ -137,7 +140,10 @@ def _run(tid: str) -> None:
 
 
 def write(tid: str, jid: str, fix: bool = False) -> None:
-    """A job's code: written whole in one call (or, `fix`, one more call with the last error), then rendered."""
+    """A job's code: written whole in one call (or, `fix`, one more call with the last error), then rendered. A test
+    in parts: each part written by its own call (write_parts)."""
+    if load(tid).get("parts"):
+        return write_parts(tid, jid, fix)
     d = tdir(tid)
     jd = d / jid
     jd.mkdir(exist_ok=True)
@@ -155,7 +161,8 @@ def write(tid: str, jid: str, fix: bool = False) -> None:
         update(tid, lambda t: job_of(t, jid).update(status="failed", stage="call", error=str(e)[:1500]))
         return
     att = {"kind": "fix" if fix else "write", "cost": usage.get("cost") or 0, "tokens_in": usage.get("prompt_tokens"),
-           "tokens_out": usage.get("completion_tokens"), "seconds": round(secs, 1), "at": time.time()}
+           "tokens_out": usage.get("completion_tokens"), "seconds": round(secs, 1), "at": time.time(),
+           "continued": usage.get("continued") or 0}
     (jd / "attempts").mkdir(exist_ok=True)
     n = len(j["attempts"]) + 1
     (jd / "attempts" / f"{n}-answer.md").write_text(text)
@@ -173,7 +180,9 @@ def write(tid: str, jid: str, fix: bool = False) -> None:
     render_job(tid, jid)
 
 
-def render_job(tid: str, jid: str) -> None:
+def render_job(tid: str, jid: str, only: set[int] | None = None, force: bool = False) -> None:
+    if load(tid).get("parts"):
+        return render_parts(tid, jid, only, force)
     d = tdir(tid)
     jd = d / jid
     code = (jd / "scene.py").read_text()
@@ -221,16 +230,212 @@ def fix_once(tid: str, jid: str) -> None:
     j = job_of(t, jid)
     if j["status"] in ("writing", "rendering", "queued"):
         raise RuntimeError("this job is still running")
+    if t.get("parts") and j.get("parts") and not any(p.get("status") == "failed" for p in j["parts"]):
+        raise RuntimeError("no part failed: nothing to fix (re-render it, or edit a part's code)")
     threading.Thread(target=write, args=(tid, jid, True), daemon=True).start()
 
 
-def save_code(tid: str, jid: str, code: str) -> None:
-    """A hand edit, rendered with no model call (said so on the job)."""
+def save_code(tid: str, jid: str, code: str, part: int | None = None) -> None:
+    """A hand edit, rendered with no model call (said so on the job); in a test in parts, one part's code."""
     jd = tdir(tid) / jid
     jd.mkdir(exist_ok=True)
+    if load(tid).get("parts"):
+        if not part:
+            raise ValueError("which part? (this test is made in parts)")
+        pd = jd / "parts" / str(int(part))
+        pd.mkdir(parents=True, exist_ok=True)
+        (pd / "scene.py").write_text(code)
+
+        def put(t):
+            jj = job_of(t, jid)
+            pp = jj["parts"][int(part) - 1]
+            pp.update(lines=len(code.splitlines()), edited=True)
+            jj.update(edited=True, lines=sum(x.get("lines") or 0 for x in jj["parts"]))
+        update(tid, put)
+        threading.Thread(target=render_job, args=(tid, jid, {int(part)}), daemon=True).start()
+        return
     (jd / "scene.py").write_text(code)
     update(tid, lambda t: job_of(t, jid).update(edited=True, lines=len(code.splitlines())))
     threading.Thread(target=render_job, args=(tid, jid), daemon=True).start()
+
+
+# ---------------------------------------------------------------- long videos, in parts ------------------------------
+
+def _part_seconds(v) -> float:
+    try:
+        return max(0.0, min(300.0, float(v)))
+    except (TypeError, ValueError):
+        return F.PART_SECONDS
+
+
+def _split(t: dict, words: dict) -> list[dict] | None:
+    sec = (t.get("split") or {}).get("seconds")
+    if sec is None or sec <= 0:
+        return None
+    return F.split(words, target=sec, at=max(F.SPLIT_AT, sec * 1.6))
+
+
+def _pdir(tid: str, jid: str, k: int) -> Path:
+    return tdir(tid) / jid / "parts" / str(k)
+
+
+def write_parts(tid: str, jid: str, fix: bool = False) -> None:
+    """Each part of the video written by its own call, all at once (`fix`: only the parts that failed, each one more
+    call with its error), then the parts rendered and joined."""
+    t = load(tid)
+    d = tdir(tid)
+    words = json.loads((d / "words.json").read_text())
+    parts = t["parts"]
+    j = job_of(t, jid)
+    if fix and j.get("parts"):
+        ks = [p["k"] for p in j["parts"] if p.get("status") == "failed"]
+    else:
+        ks = [p["k"] for p in parts]
+
+    def start(t):
+        jj = job_of(t, jid)
+        if not fix or not jj.get("parts"):
+            jj["parts"] = [{"k": p["k"], "start": p["start"], "end": p["end"], "status": "queued"} for p in parts]
+        for k in ks:
+            jj["parts"][k - 1].update(status="writing", error=None, stage=None)
+        jj.update(status="writing", error=None, started=time.time())
+    update(tid, start)
+    threads = [threading.Thread(target=_write_part, args=(tid, jid, k, words, fix), daemon=True) for k in ks]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    if tid in _stop:
+        return
+    render_parts(tid, jid, set(ks))
+
+
+def _write_part(tid: str, jid: str, k: int, words: dict, fix: bool) -> None:
+    t = load(tid)
+    pd = _pdir(tid, jid, k)
+    pd.mkdir(parents=True, exist_ok=True)
+    j = job_of(t, jid)
+    messages = [{"role": "system", "content": t["prompt"]},
+                {"role": "user", "content": F.part_message(words, t["parts"], k)}]
+    if fix:
+        messages += [{"role": "assistant", "content": (pd / "answer.md").read_text()},
+                     {"role": "user", "content": F.FIX.format(error=j["parts"][k - 1].get("error") or "")}]
+    try:
+        text, usage, secs = F.chat(j["model"], messages)
+    except Exception as e:  # noqa: BLE001
+        update(tid, lambda t: job_of(t, jid)["parts"][k - 1].update(status="failed", stage="call", error=str(e)[:1500]))
+        return
+    code = F.code_of(text)
+    att = {"kind": "fix" if fix else "write", "part": k, "cost": usage.get("cost") or 0,
+           "tokens_in": usage.get("prompt_tokens"), "tokens_out": usage.get("completion_tokens"),
+           "seconds": round(secs, 1), "at": time.time(), "continued": usage.get("continued") or 0}
+    (jd := tdir(tid) / jid / "attempts").mkdir(parents=True, exist_ok=True)
+    (pd / "answer.md").write_text(text)
+    (pd / "scene.py").write_text(code)
+
+    def put(t):
+        jj = job_of(t, jid)
+        jj["attempts"].append(att)
+        n = len(jj["attempts"])
+        pp = jj["parts"][k - 1]
+        pp.update(status="written", lines=len(code.splitlines()), cost=round((pp.get("cost") or 0) + att["cost"], 6),
+                  fixed=pp.get("fixed") or fix, edited=False)
+        jj.update(cost=round(sum(a["cost"] or 0 for a in jj["attempts"]), 6), fixed=jj.get("fixed") or fix,
+                  lines=sum(x.get("lines") or 0 for x in jj["parts"]))
+        (jd / f"{n}-p{k}-answer.md").write_text(text)
+        (jd / f"{n}-p{k}-scene.py").write_text(code)
+    update(tid, put)
+
+
+def render_parts(tid: str, jid: str, only: set[int] | None = None, force: bool = False) -> None:
+    """Each part checked and rendered (V5_RENDER_JOBS at a time), made exactly its length, then all joined and the
+    voice laid under them. A part already rendered from its code as it is now is kept, unless `force`."""
+    t = load(tid)
+    d, jd = tdir(tid), tdir(tid) / jid
+    parts = t["parts"]
+    j = job_of(t, jid)
+    if not j.get("parts"):
+        j["parts"] = [{"k": p["k"], "start": p["start"], "end": p["end"], "status": "queued"} for p in parts]
+        update(tid, lambda t: job_of(t, jid).update(parts=j["parts"]))
+    todo = []
+    for p in parts:
+        k, pd = p["k"], _pdir(tid, jid, p["k"])
+        out, code = pd / "part.mp4", pd / "scene.py"
+        if not code.exists():
+            continue
+        fresh = out.exists() and out.stat().st_mtime >= code.stat().st_mtime
+        if force or (only and k in only) or not fresh:
+            todo.append(k)
+    update(tid, lambda t: (job_of(t, jid).update(status="rendering", stage="render"),
+                           [job_of(t, jid)["parts"][k - 1].update(status="rendering", error=None, stage="render")
+                            for k in todo]))
+
+    def one(k: int) -> None:
+        p, pd = parts[k - 1], _pdir(tid, jid, k)
+        (pd / "part.mp4").unlink(missing_ok=True)
+        why, scene = F.check((pd / "scene.py").read_text())
+        if why:
+            update(tid, lambda t: job_of(t, jid)["parts"][k - 1].update(status="failed", stage="check", error=why))
+            return
+        with _renders:
+            if tid in _stop:
+                return
+            try:
+                r = F.render_silent(pd, pd / "scene.py", scene, t["quality"], _procs.setdefault(tid, set()))
+                if r["ok"]:
+                    F.fit(r["silent"], p["end"] - p["start"], pd / "part.mp4")
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                r = {"ok": False, "seconds": 0, "error": str(e)[:1500]}
+
+        def put(t):
+            pp = job_of(t, jid)["parts"][k - 1]
+            pp["render_seconds"] = r["seconds"]
+            if r["ok"]:
+                pp.update(status="done", stage="done", error=None, video_seconds=r["video_seconds"],
+                          drift=round(r["video_seconds"] - (p["end"] - p["start"]), 2))
+            else:
+                pp.update(status="failed", stage="render", error=r["error"])
+        update(tid, put)
+    threads = [threading.Thread(target=one, args=(k,), daemon=True) for k in todo]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    if tid in _stop:
+        update(tid, lambda t: job_of(t, jid).update(status="stopped", error="stopped"))
+        return
+    t = load(tid)
+    j = job_of(t, jid)
+    if any(p.get("status") in ("queued", "writing", "rendering") for p in j["parts"]):
+        return                                  # another part is still being made: the last one settles the job
+    bad = [p for p in j["parts"] if p.get("status") != "done" or not (_pdir(tid, jid, p["k"]) / "part.mp4").exists()]
+    result: dict = {"render_seconds": round(sum(p.get("render_seconds") or 0 for p in j["parts"]), 1)}
+    if bad:
+        p = bad[0]
+        what = f"part {p['k']} of {len(j['parts'])} ({p['start']:.1f}-{p['end']:.1f} s)"
+        result.update(status="failed", stage=p.get("stage") or "render",
+                      error=f"{what}: {p.get('error') or 'not written'}"
+                      + (f"\n(and {len(bad) - 1} more part{'s' if len(bad) > 2 else ''} failed)" if len(bad) > 1 else ""))
+    else:
+        try:
+            for old in ("video.mp4", "frames.jpg"):
+                (jd / old).unlink(missing_ok=True)
+            F.join([_pdir(tid, jid, p["k"]) / "part.mp4" for p in j["parts"]], jd / "silent.mp4")
+            secs = F.finish(jd, jd / "silent.mp4", d / "voice.wav")
+            result.update(status="done", stage="done", error=None, video_seconds=secs,
+                          drift=round(sum(p.get("drift") or 0 for p in j["parts"]), 2))
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            result.update(status="failed", stage="join", error=str(e)[:1500])
+
+    def put(t):
+        jj = job_of(t, jid)
+        jj.update(result)
+        # its one pass: every part's first answer rendered, none fixed or edited
+        if "first_try" not in jj and all(a["kind"] == "write" for a in jj["attempts"]) and not jj.get("edited"):
+            jj["first_try"] = result["status"] == "done"
+    update(tid, put)
 
 
 def rate(tid: str, jid: str, rating, notes: str) -> None:

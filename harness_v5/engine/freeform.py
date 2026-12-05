@@ -36,14 +36,36 @@ complete Python file with one class `Explainer(Scene)` whose animation plays in 
 - what a line talks about appears and moves while that line is spoken (start each line's animations at its start
   time; use self.wait() to fill to the next line; keep a running clock so you never drift);
 - the whole scene lasts exactly the total duration given (end with a wait to reach it);
-- show the ideas with shapes, simple drawn objects (built from Manim primitives), diagrams, maps drawn simply, arrows,
+- show the ideas with shapes, simple drawn objects (built from Manim primitives), diagrams, real maps (below), arrows,
   numbers that count, motion; short on-screen words only (titles, labels of 1-4 words): the voice says the rest;
 - keep everything inside the frame (x from -7 to 7, y from -4 to 4) with margins, nothing overlapping by accident,
   text large enough to read on a phone (font_size 28 or more); remove or transform what is done before adding more;
 - the look: background "#EFE4C8" (cream paper), ink "#1D1C1A", accent "#F7C514" (yellow), also "#D35836" (coral),
   "#2E7D74" (teal), "#2F3B4C" (navy), "#5B8C3A" (green), "#8DB3C7" (sky); bold sans font for titles.
 
-Constraints: import only from manim, numpy, math and random. No external files, no images, no SVGs, no sound calls,
+MAPS: never draw a country, coast, continent, island or any map by hand: its shape would be wrong. Every map comes
+from realmap (real borders from Natural Earth; for the past, the states as they stood in a year):
+    from realmap import Map
+    m = Map("india")              # a country, or a region: world, europe, mediterranean, middle east, africa, south
+                                  # asia, east asia, southeast asia, silk road, indian ocean, americas, ... or
+                                  # "LON0,LAT0,LON1,LAT1"; 12 x 6.6 units by default (width=, height=); centred
+    m = Map("europe", year=1500)  # the states of that time (nearest map of 2000 BC .. 2010); names=True labels the
+                                  # biggest; rivers=True draws the rivers; provinces=True a country's states
+    m["France"]                   # a country (with a year: a state of that time) that is part of the map: animate it
+                                  # (m["France"].animate.set_fill(CORAL, 0.8)); an unknown name raises an error
+    m.highlight("Bengal", color=CORAL, opacity=0.7)   # a new shaded shape on top: a country, state (a modern name is
+                                  # found in the map's year too), province, or sea
+    m.outline("Gujarat", color=TEAL, width=5)
+    m.pin("Calicut", label="Calicut", color=CORAL)    # a dot at the real place and its name (label=False: none)
+    m.route(["Lisbon", (18.4, -34.4), "Calicut"], color=CORAL, width=5, arc=0.1)   # a line through real places
+                                  # (names or (lon, lat) waypoints, to keep a sea route off land): Create it or move
+                                  # a ship along it (MoveAlongPath)
+    m.river("Ganges"), m.label("Arabian Sea", at=(65, 15)), m.at("Delhi")   # a river; words on a place; its point
+  A place beyond the map's window is put on its edge, on its way there. Marks are made where the map stands when they
+  are made: place and scale the map first (m.scale(0.8).to_edge(LEFT)), then make its marks, and group them with it
+  (VGroup(m, pin)) to move them together. Zoom by making a closer Map and cross-fading to it.
+
+Constraints: import only from manim, numpy, math, random and realmap. No external files, no images, no SVGs, no sound calls,
 no LaTeX (Tex, MathTex and DecimalNumber's LaTeX are not installed: use Text, and Integer/DecimalNumber only via
 Text you update yourself). The camera is the default Scene camera (no MovingCameraScene). Answer with only the code
 in one ```python block."""
@@ -54,26 +76,110 @@ FIX = """The scene you wrote did not render. Here is the error (the end of Manim
 
 Answer with the whole corrected file, in one ```python block, keeping everything else as it was."""
 
-ALLOWED = {"manim", "numpy", "math", "random"}
+ALLOWED = {"manim", "numpy", "math", "random", "realmap"}
+# attributes that reach past what a drawing needs (realmap's data module, the interpreter's)
+BANNED_ATTRS = {"os", "sys", "subprocess", "system", "popen", "builtins", "importlib", "_geo", "geo"}
+# A hand-drawn map: a shape of many typed-in points whose name says it is a place (realmap draws real ones).
+MAP_WORDS = re.compile(r"(map|coast|shore|continent|countr|border|island|peninsula|outline_of|landmass|europe|asia|"
+                       r"africa|america|india|china|japan|britain|england|france|italy|spain|germany|russia|arabia|"
+                       r"persia|egypt|iberia|balkan|anatolia|bengal|gujarat|punjab|deccan|ceylon|sri_?lanka|"
+                       r"australia|ocean|mediterran|nile|ganges|indus|empire|kingdom)", re.I)
+MAP_POINTS = 12
 BANNED = {"open", "exec", "eval", "compile", "__import__", "subprocess", "os", "sys", "shutil", "socket", "requests",
           "urllib", "pathlib", "globals", "locals", "getattr", "setattr", "delattr", "input", "breakpoint"}
 
 
+def chapters_at(words: dict) -> dict[int, str]:
+    """{line index: chapter title} where a chapter starts (a `# Title` line in the narration)."""
+    return {w["line"]: w["chapter"] for w in words.get("words") or [] if w.get("chapter")}
+
+
+def narration_lines(words: dict, a: int = 0, b: int | None = None, offset: float = 0.0, mark: tuple | None = None) -> str:
+    """Lines a..b as `start-end  text` (times less `offset`), a chapter's title before its first line; `mark`
+    (i, j): those lines marked `>>` (the part being written)."""
+    ch = chapters_at(words)
+    out = []
+    for i, l in enumerate(words["lines"][a:b], start=a):
+        if i in ch:
+            out.append(f"== CHAPTER: {ch[i]} ==")
+        m = ">> " if mark and mark[0] <= i < mark[1] else ("   " if mark else "")
+        out.append(f"{m}{l['start'] - offset:7.2f}-{l['end'] - offset:7.2f}  {l['text']}")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- long videos, in parts ------------------------------
+
+PART_SECONDS = float(os.environ.get("V5_PART_SECONDS", "60"))     # a part's length, about
+SPLIT_AT = float(os.environ.get("V5_SPLIT_AT", "100"))            # a voice longer than this is made in parts
+
+PART = """THIS VIDEO IS LONG, SO IT IS MADE IN {n} PARTS, each written by itself (in other calls) and joined end to end.
+You write PART {k} OF {n} ONLY: the lines marked >> below, from {a:.2f} s to {b:.2f} s of the video.
+- Your scene's own clock starts at 0 = {a:.2f} s of the video and it lasts exactly {d:.2f} seconds; the times under
+  YOUR PART are on your clock (its lines start at those times; end with a wait to reach {d:.2f} s).
+- {start}
+- {end}
+- Keep the look of the whole video: the palette, fonts and style above; a thing other parts show too (a map, a
+  character, a machine) is drawn the same way: a map is the same realmap Map.
+
+THE WHOLE NARRATION (for context; seconds on the whole video; >> = your part):
+{whole}
+
+YOUR PART ({d:.2f} seconds; start-end seconds on YOUR clock, line):
+{mine}"""
+
+
+def split(words: dict, target: float = PART_SECONDS, at: float = SPLIT_AT) -> list[dict] | None:
+    """The voice cut into parts of about `target` seconds, between lines (at a chapter's start where one is near):
+    [{k, from, to (line indices), start, end (seconds)}]; None when it is short enough for one pass."""
+    lines, total = words["lines"], float(words["seconds"])
+    if total < at or len(lines) < 4 or target <= 0:
+        return None
+    ch = chapters_at(words)
+    groups, first = [], 0
+    for i in range(1, len(lines)):
+        run = lines[i]["start"] - lines[first]["start"]
+        if run >= target or (i in ch and run >= target * 0.4):
+            groups.append([first, i])
+            first = i
+    groups.append([first, len(lines)])
+    if len(groups) > 1 and total - lines[groups[-1][0]]["start"] < target * 0.35:      # a short tail joins the last
+        last = groups.pop()
+        groups[-1][1] = last[1]
+    if len(groups) < 2:
+        return None
+    cuts = [0.0] + [round((lines[a - 1]["end"] + lines[a]["start"]) / 2, 3) for a, _ in groups[1:]] + [total]
+    return [{"k": k + 1, "from": a, "to": b, "start": cuts[k], "end": cuts[k + 1]} for k, (a, b) in enumerate(groups)]
+
+
+def part_message(words: dict, parts: list[dict], k: int) -> str:
+    p = parts[k - 1]
+    n = len(parts)
+    start = ("It opens the video." if k == 1 else
+             "It starts on a clean screen just after the part before ends: bring your first things in within its "
+             "first second (a chapter's title card where a chapter starts).")
+    end = ("It ends the video." if k == n else
+           "End it by fading everything out in its last 0.5 s: the next part starts on a clean screen.")
+    return (f"TOTAL DURATION of the whole video: {words['seconds']:.2f} seconds\n"
+            + PART.format(n=n, k=k, a=p["start"], b=p["end"], d=p["end"] - p["start"], start=start, end=end,
+                          whole=narration_lines(words, mark=(p["from"], p["to"])),
+                          mine=narration_lines(words, p["from"], p["to"], offset=p["start"])))
+
+
 def narration_message(words: dict) -> str:
-    lines = "\n".join(f"{l['start']:6.2f}-{l['end']:6.2f}  {l['text']}" for l in words["lines"])
-    return f"TOTAL DURATION: {words['seconds']:.2f} seconds\nNARRATION (start-end seconds, line):\n{lines}"
+    return (f"TOTAL DURATION: {words['seconds']:.2f} seconds\nNARRATION (start-end seconds, line):\n"
+            + narration_lines(words))
 
 
-def chat(model: str, messages: list[dict]) -> tuple[str, dict, float]:
-    """One OpenRouter call: (its text, its usage with cost, seconds)."""
-    key = os.environ.get("OPENROUTER_API_KEY")
-    if not key:
-        raise RuntimeError("no OPENROUTER_API_KEY: put it in harness_v5/.env.local")
+CONTINUES = int(os.environ.get("V5_CONTINUES", "3"))
+CONTINUE = ("Your answer was cut off at the length limit. Continue it from the exact character where it stopped: no "
+            "repetition, no preamble, no new code fence; close the ```python block when the file is done.")
+
+
+def _call(model: str, messages: list[dict], key: str) -> dict:
     body = {"model": model, "messages": messages, "max_tokens": MAX_TOKENS, "usage": {"include": True}}
     req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                           "X-Title": "pocketanim harness v5"})
-    t = time.time()
     try:
         with urllib.request.urlopen(req, timeout=900) as r:
             out = json.loads(r.read())
@@ -81,7 +187,31 @@ def chat(model: str, messages: list[dict]) -> tuple[str, dict, float]:
         raise RuntimeError(f"OpenRouter said {e.code}: {e.read().decode(errors='replace')[:400]}") from e
     if "choices" not in out:
         raise RuntimeError(f"no answer: {json.dumps(out)[:400]}")
-    return out["choices"][0]["message"].get("content") or "", out.get("usage") or {}, time.time() - t
+    return out
+
+
+def chat(model: str, messages: list[dict]) -> tuple[str, dict, float]:
+    """One OpenRouter call: (its text, its usage with cost, seconds). An answer cut off at the length limit is
+    continued (up to V5_CONTINUES more calls, counted in its usage as `continued`), so a long scene is not lost."""
+    key = os.environ.get("OPENROUTER_API_KEY")
+    if not key:
+        raise RuntimeError("no OPENROUTER_API_KEY: put it in harness_v5/.env.local")
+    t = time.time()
+    text, usage = "", {"cost": 0.0, "prompt_tokens": 0, "completion_tokens": 0, "continued": 0}
+    convo = list(messages)
+    for k in range(CONTINUES + 1):
+        out = _call(model, convo, key)
+        ch = out["choices"][0]
+        part = ch["message"].get("content") or ""
+        u = out.get("usage") or {}
+        for f in ("cost", "prompt_tokens", "completion_tokens"):
+            usage[f] += u.get(f) or 0
+        text += part
+        if ch.get("finish_reason") not in ("length", "max_tokens") or not part.strip() or k == CONTINUES:
+            break
+        usage["continued"] += 1
+        convo = list(messages) + [{"role": "assistant", "content": text}, {"role": "user", "content": CONTINUE}]
+    return text, usage, time.time() - t
 
 
 def code_of(text: str) -> str:
@@ -91,6 +221,38 @@ def code_of(text: str) -> str:
         return max(blocks, key=len)
     m = re.search(r"```(?:python|py)?\s*\n(.*)$", text, re.S)          # an unclosed block (the answer cut off)
     return m.group(1) if m else text
+
+
+def _points(node) -> int:
+    """How many typed-in points (tuples or lists of 2-3 numbers) a piece of code holds."""
+    def num(x):
+        return (isinstance(x, ast.Constant) and isinstance(x.value, (int, float))) or (
+            isinstance(x, ast.UnaryOp) and isinstance(x.op, ast.USub) and num(x.operand))
+    return sum(1 for x in ast.walk(node) if isinstance(x, (ast.Tuple, ast.List)) and 2 <= len(x.elts) <= 3
+               and all(num(e) for e in x.elts))
+
+
+def hand_map(tree) -> str | None:
+    """A refusal when the code draws a map by hand: a name of a place (or `coast`, `map`...) given to a shape, a list
+    or a function of MAP_POINTS typed-in points or more."""
+    for n in ast.walk(tree):
+        names, body = [], None
+        if isinstance(n, ast.Assign):
+            names = [t.id for t in n.targets if isinstance(t, ast.Name)] + [
+                t.attr for t in n.targets if isinstance(t, ast.Attribute)]
+            body = n.value
+        elif isinstance(n, ast.FunctionDef):
+            names, body = [n.name], n
+        if body is None:
+            continue
+        hit = next((x for x in names if MAP_WORDS.search(x)), None)
+        if hit:
+            k = _points(body)
+            if k >= MAP_POINTS:
+                return (f"refused: draws a map by hand (`{hit}`: {k} typed-in points). Never draw a country, coast or "
+                        f"map yourself: use realmap's Map (m = Map(\"india\"); m[\"France\"]; m.highlight(...); "
+                        f"m.pin(...); m.route(...)), which draws the real borders")
+    return None
 
 
 def check(code: str) -> tuple[str | None, str | None]:
@@ -108,8 +270,11 @@ def check(code: str) -> tuple[str | None, str | None]:
             return f"refused: imports from {n.module}", None
         if isinstance(n, ast.Name) and n.id in BANNED:
             return f"refused: uses {n.id}", None
-        if isinstance(n, ast.Attribute) and n.attr.startswith("__"):
+        if isinstance(n, ast.Attribute) and (n.attr.startswith("__") or n.attr in BANNED_ATTRS):
             return f"refused: reaches {n.attr}", None
+    hand = hand_map(tree)
+    if hand:
+        return hand, None
     scenes = [c.name for c in tree.body if isinstance(c, ast.ClassDef)
               and any(getattr(b, "id", getattr(b, "attr", "")).endswith("Scene") for b in c.bases)]
     if not scenes:
@@ -117,16 +282,29 @@ def check(code: str) -> tuple[str | None, str | None]:
     return None, ("Explainer" if "Explainer" in scenes else scenes[0])
 
 
-def render(job_dir: Path, scene: str, quality: str, voice: Path, procs: set | None = None) -> dict:
-    """The scene rendered (Manim, its own process, a time limit), the voice laid under it, a strip of frames.
-    {ok, seconds, video_seconds, error}"""
-    for old in ("video.mp4", "frames.jpg", "render.log"):
-        (job_dir / old).unlink(missing_ok=True)
-    media = job_dir / "media"
+def _env() -> dict:
+    """The render's environment: realmap importable (this folder on its path)."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(HERE) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    return env
+
+
+def duration(f: Path) -> float:
+    return float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(f)],
+                                capture_output=True, text=True).stdout.strip() or 0)
+
+
+def render_silent(work: Path, code_file: Path, scene: str, quality: str, procs: set | None = None) -> dict:
+    """The scene rendered (Manim, its own process, a time limit) with no sound: {ok, seconds, silent, video_seconds,
+    error}; its log in work/render.log."""
+    media = work / "media"
+    if media.exists():
+        import shutil
+        shutil.rmtree(media, ignore_errors=True)
     t = time.time()
     cmd = [PYTHON, "-m", "manim", "render", f"-q{quality}", "--disable_caching", "--media_dir", str(media),
-           "-o", "silent", str(job_dir / "scene.py"), scene]
-    p = subprocess.Popen(cmd, cwd=str(job_dir), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+           "-o", "silent", str(code_file), scene]
+    p = subprocess.Popen(cmd, cwd=str(work), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=_env())
     if procs is not None:
         procs.add(p)
     try:
@@ -138,18 +316,49 @@ def render(job_dir: Path, scene: str, quality: str, voice: Path, procs: set | No
     finally:
         if procs is not None:
             procs.discard(p)
-    (job_dir / "render.log").write_text(out or "")
+    (work / "render.log").write_text(out or "")
     secs = round(time.time() - t, 1)
     silent = next(iter(media.rglob("silent.mp4")), None) if media.exists() else None
     if p.returncode != 0 or silent is None:
         lines = [l for l in (out or "").splitlines() if l.strip() and not l.startswith(("Animation", "\r"))]
         return {"ok": False, "seconds": secs, "error": "\n".join(lines[-14:])[-2500:] or "the render failed"}
-    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
-                                str(silent)], capture_output=True, text=True).stdout.strip() or 0)
+    return {"ok": True, "seconds": secs, "silent": silent, "video_seconds": round(duration(silent), 2)}
+
+
+def fit(silent: Path, seconds: float, out: Path) -> None:
+    """A part's video made exactly `seconds` long (its last frame held, or its end cut), so the parts joined keep
+    in step with the voice."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(silent), "-vf",
+                    f"tpad=stop_mode=clone:stop_duration={max(0.0, seconds) + 1:.3f},setpts=PTS-STARTPTS",
+                    "-t", f"{seconds:.3f}", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                    "-pix_fmt", "yuv420p", str(out)], check=True)
+
+
+def join(parts: list[Path], out: Path) -> None:
+    lst = out.with_suffix(".txt")
+    lst.write_text("".join(f"file '{p.resolve()}'\n" for p in parts))
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(out)],
+                   check=True)
+    lst.unlink(missing_ok=True)
+
+
+def finish(job_dir: Path, silent: Path, voice: Path) -> float:
+    """The voice laid under the video, and a strip of 8 frames across it: the video's length."""
+    dur = duration(silent)
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(silent), "-i", str(voice), "-map", "0:v", "-map", "1:a",
                     "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", str(job_dir / "video.mp4")], check=True)
     n = 8
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(silent), "-vf",
                     f"fps={n}/{max(dur, 1):.3f},scale=360:-1,tile={n // 2}x2", "-frames:v", "1",
                     str(job_dir / "frames.jpg")], check=False)
-    return {"ok": True, "seconds": secs, "video_seconds": round(dur, 2)}
+    return round(dur, 2)
+
+
+def render(job_dir: Path, scene: str, quality: str, voice: Path, procs: set | None = None) -> dict:
+    """The scene rendered, the voice laid under it, a strip of frames. {ok, seconds, video_seconds, error}"""
+    for old in ("video.mp4", "frames.jpg", "render.log"):
+        (job_dir / old).unlink(missing_ok=True)
+    r = render_silent(job_dir, job_dir / "scene.py", scene, quality, procs)
+    if not r["ok"]:
+        return r
+    return {"ok": True, "seconds": r["seconds"], "video_seconds": finish(job_dir, r["silent"], voice)}

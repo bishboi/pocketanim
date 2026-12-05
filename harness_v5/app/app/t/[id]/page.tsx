@@ -6,7 +6,7 @@ import type { Job, ModelInfo, TestView } from "@/lib/types";
 
 const RUNNING = new Set(["queued", "writing", "rendering"]);
 
-type Modal = { title: string; text: string; edit?: { jid: string } } | null;
+type Modal = { title: string; text: string; edit?: { jid: string; part?: number } } | null;
 
 export default function TestPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -42,7 +42,7 @@ export default function TestPage({ params }: { params: Promise<{ id: string }> }
     }
   }
 
-  async function show(title: string, file: string, edit?: { jid: string }) {
+  async function show(title: string, file: string, edit?: { jid: string; part?: number }) {
     const r = await fetch(`/files/${id}/${file}?t=${Date.now()}`);
     setModal({ title, text: r.ok ? await r.text() : `(${r.status}: nothing there yet)`, edit });
   }
@@ -79,6 +79,7 @@ export default function TestPage({ params }: { params: Promise<{ id: string }> }
               voice {t.voice_name} · {t.quality === "l" ? "480p" : t.quality === "h" ? "1080p" : "720p"} ·{" "}
               {t.voice.status === "done" ? `${secs(view.seconds)} spoken` : `voice: ${t.voice.status}`}
               {defaultPrompt != null && t.prompt && t.prompt !== defaultPrompt ? " · its own prompt" : ""}
+              {t.parts ? ` · in ${t.parts.length} parts of ~${t.split?.seconds ?? 60} s` : ""}
             </span>
           </div>
           {t.voice.status === "failed" && <div className="err">{t.voice.error}</div>}
@@ -116,7 +117,7 @@ export default function TestPage({ params }: { params: Promise<{ id: string }> }
               <h2 style={{ margin: 0 }}>{modal.title}</h2>
               <div className="row">
                 {modal.edit && (
-                  <button className="primary" onClick={async () => { const jid = modal.edit!.jid; setModal(null); await act(`jobs/${jid}/code`, "PUT", { code: modal.text }); }}>
+                  <button className="primary" onClick={async () => { const { jid, part } = modal.edit!; setModal(null); await act(`jobs/${jid}/code`, "PUT", { code: modal.text, part }); }}>
                     Save &amp; render (a hand edit)
                   </button>
                 )}
@@ -136,7 +137,7 @@ function JobCard({ tid, j, stamp, voiceSeconds, setVideo, act, show }: {
   tid: string; j: Job; stamp: number; voiceSeconds: number | null;
   setVideo: (v: HTMLVideoElement | null) => void;
   act: (path: string, method?: string, body?: unknown) => Promise<void>;
-  show: (title: string, file: string, edit?: { jid: string }) => Promise<void>;
+  show: (title: string, file: string, edit?: { jid: string; part?: number }) => Promise<void>;
 }) {
   const [notes, setNotes] = useState(j.notes || "");
   useEffect(() => setNotes(j.notes || ""), [j.notes]);
@@ -178,15 +179,52 @@ function JobCard({ tid, j, stamp, voiceSeconds, setVideo, act, show }: {
           {j.video_seconds != null && voiceSeconds != null ? ` (${j.video_seconds.toFixed(1)} of ${voiceSeconds.toFixed(1)} s)` : ""}
         </span>
         {j.attempts.length > 1 && <span>{j.attempts.length} calls</span>}
+        {j.parts && <span>{j.parts.length} parts</span>}
+        {j.attempts.some((a) => a.continued) && <span title="answers cut off at the length limit, continued">{j.attempts.reduce((s, a) => s + (a.continued || 0), 0)} continued</span>}
       </div>
 
+      {j.parts && (
+        <div className="parts">
+          {j.parts.map((p) => {
+            const pf = `${j.id}/parts/${p.k}`;
+            const pbusy = ["queued", "writing", "rendering"].includes(p.status);
+            return (
+              <div key={p.k} className="part">
+                <div className="row" style={{ flexWrap: "nowrap" }}>
+                  <b>part {p.k}</b>
+                  <span className="soft small">{p.start.toFixed(0)}–{p.end.toFixed(0)} s</span>
+                  <span className={`chip ${p.status === "written" ? "rendering" : p.status}`}>{pbusy ? `${p.status}…` : p.status}</span>
+                  {p.fixed && <span className="chip queued">fixed</span>}
+                  {p.edited && <span className="chip queued">edited</span>}
+                  <span style={{ flex: 1 }} />
+                  <span className="soft small">{p.lines ?? "–"} lines · {usd(p.cost)}{p.drift != null ? ` · ${p.drift > 0 ? "+" : ""}${p.drift.toFixed(1)} s` : ""}</span>
+                </div>
+                {p.error && !pbusy && <div className="err" style={{ maxHeight: 110, marginTop: 4 }}>{p.stage ? `at the ${p.stage}: ` : ""}{p.error}</div>}
+                {!pbusy && p.status !== "queued" && (
+                  <div className="row small" style={{ marginTop: 4 }}>
+                    {p.lines != null && <button onClick={() => show(`${j.model} · part ${p.k}: scene.py`, `${pf}/scene.py`, busy ? undefined : { jid: j.id, part: p.k })}>{busy ? "Code" : "Edit code"}</button>}
+                    {j.attempts.some((a) => a.part === p.k) && <button onClick={() => show(`${j.model} · part ${p.k}: the answer`, `${pf}/answer.md`)}>Answer</button>}
+                    {(p.stage === "render" || p.status === "done") && <button onClick={() => show(`${j.model} · part ${p.k}: render log`, `${pf}/render.log`)}>Log</button>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       <div className="row" style={{ marginTop: 8 }}>
-        {j.status === "failed" && j.stage !== "call" && <button className="primary" onClick={() => act(`jobs/${j.id}/fix`)}>Fix once (1 call)</button>}
-        {j.status === "failed" && j.stage === "call" && <button onClick={() => act(`jobs/${j.id}/fix`)}>Call again</button>}
+        {j.parts && j.status === "failed" && j.parts.some((p) => p.status === "failed") && (
+          <button className="primary" onClick={() => act(`jobs/${j.id}/fix`)}>
+            Fix the failed parts ({j.parts.filter((p) => p.status === "failed").length} call{j.parts.filter((p) => p.status === "failed").length === 1 ? "" : "s"})
+          </button>
+        )}
+        {!j.parts && j.status === "failed" && j.stage !== "call" && <button className="primary" onClick={() => act(`jobs/${j.id}/fix`)}>Fix once (1 call)</button>}
+        {!j.parts && j.status === "failed" && j.stage === "call" && <button onClick={() => act(`jobs/${j.id}/fix`)}>Call again</button>}
         {j.has_code && !busy && <button onClick={() => act(`jobs/${j.id}/render`)}>Re-render</button>}
-        {j.has_code && <button onClick={() => show(`${j.model}: scene.py`, `${j.id}/scene.py`, busy ? undefined : { jid: j.id })}>{busy ? "Code" : "Edit code"}</button>}
-        {j.attempts.length > 0 && <button onClick={() => show(`${j.model}: the answer`, `${j.id}/answer.md`)}>Answer</button>}
-        {(j.stage === "render" || j.status === "done") && <button onClick={() => show(`${j.model}: render log`, `${j.id}/render.log`)}>Log</button>}
+        {!j.parts && j.has_code && <button onClick={() => show(`${j.model}: scene.py`, `${j.id}/scene.py`, busy ? undefined : { jid: j.id })}>{busy ? "Code" : "Edit code"}</button>}
+        {!j.parts && j.attempts.length > 0 && <button onClick={() => show(`${j.model}: the answer`, `${j.id}/answer.md`)}>Answer</button>}
+        {!j.parts && (j.stage === "render" || j.status === "done") && <button onClick={() => show(`${j.model}: render log`, `${j.id}/render.log`)}>Log</button>}
         {j.has_video && !busy && <a className="btn" href={`${base}/video.mp4?download=1`}>Download MP4</a>}
       </div>
 

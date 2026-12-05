@@ -82,3 +82,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .upload { display: block; border: 1px dashed var(--line); border-radius: 8px; padding: 12px; text-align: center; cursor: pointer; color: var(--soft); }
 .upload:hover { border-color: var(--accent); color: var(--ink); }
 .upload input { display: none; }
+.parts { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.part { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--panel2); }
+.part button { padding: 3px 9px; font-size: 12px; }

@@ -6,6 +6,26 @@ synced to those line times in ONE call. The code is safety-checked (imports only
 exactly as written, and the voice is laid under it. Nothing is mended unless you press **Fix once** (one more call
 with the error) or edit the code by hand; both are counted apart from the first try.
 
+## Maps
+
+Scenes never draw maps by hand: `from realmap import Map` gives real ones (harness v3's geo.py: Natural Earth, and
+historical-basemaps for the states of a year), as ordinary Manim shapes: `m = Map("europe", year=1500)`,
+`m["France"]`, `m.highlight("Bengal")`, `m.pin("Calicut")`, `m.route(["Lisbon", "Calicut"])`, `m.river("Ganges")`.
+The check refuses a shape of many typed-in points named like a place (`india_outline`, `coast`...): the job fails
+at the check, so it counts against the model's first try, and Fix once is told to use realmap.
+
+## Long videos
+
+- **Parts**: a voice over ~100 s is cut (between lines, at a chapter's start where one is near) into parts of about
+  the length chosen ("Long videos": 45/60/90/150 s, or always one pass). Each part is written by its own call, all at
+  once, told the whole narration and its own lines on its own clock; each is rendered by itself, held or cut to its
+  exact length (so the joined video keeps in step with the voice), and the parts are joined. A failed part is fixed
+  by itself (one call each), and each part's code can be edited.
+- **Cut-off answers**: an answer that stops at the length limit is continued (`V5_CONTINUES`, 3) and counted.
+- **Long transcripts**: a book's "one long video (chapters)" plans the chapters in one call, then writes every
+  chapter in its own call (harness v3's prompts); `# Chapter` lines mark them for the voice and the scene writer.
+  "A few videos" now allows up to 10 minutes each.
+
 ## From a PDF
 
 Upload a PDF on the home page ("From a PDF"). Datalab reads it (`DATALAB_API_KEY`; harness v3's reader, its result
@@ -24,12 +44,14 @@ Keys: `OPENROUTER_API_KEY` in `harness_v5/.env.local` (git-ignored; harness_v3's
 is read too). `GEMINI_API_KEY` adds the Gemini voices.
 
 Settings (env): `V5_PYTHON` (default `../.venv3/bin/python`), `V5_MODELS` (the default picks, comma-separated),
-`V5_RENDER_JOBS` (renders at once), `V5_ENGINE_PORT` (8500).
+`V5_RENDER_JOBS` (renders at once), `V5_ENGINE_PORT` (8500), `V5_PART_SECONDS` (60), `V5_SPLIT_AT` (100),
+`V5_CONTINUES` (3), `V5_MAX_TOKENS` (32000).
 
 ## What is where
 
 - `engine/freeform.py`: the prompt, the call, the safety check, the render.
 - `engine/tests.py`: tests and their jobs (one per model) in `runs/<id>/`, run in threads.
+- `engine/realmap.py`: real maps for the scenes.
 - `engine/books.py`: PDFs read, scripted into narrations, and built as tests.
 - `engine/server.py`: the engine's local JSON API (127.0.0.1 only).
 - `app/`: Next.js. `/api/*` forwards to the engine, `/api/models` lists OpenRouter's models with prices,

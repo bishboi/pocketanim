@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, ago, usd } from "@/lib/api";
+import { PartSelect } from "@/lib/ui";
 import type { BookRow, Config, ModelInfo, Summary, TestRow } from "@/lib/types";
 
 const SAMPLE = `How can a pot of boiling water move a train?
@@ -36,6 +37,7 @@ export default function Home() {
   const [extra, setExtra] = useState("");
   const [voice, setVoice] = useState("");
   const [quality, setQuality] = useState("m");
+  const [partSeconds, setPartSeconds] = useState(60);
   const [prompt, setPrompt] = useState("");
   const [showPrompt, setShowPrompt] = useState(false);
 
@@ -88,7 +90,7 @@ export default function Home() {
     try {
       const t = await api<{ id: string }>("tests", {
         method: "POST",
-        body: { title, narration, models: picked, voice, quality, prompt: prompt === config?.prompt ? "" : prompt },
+        body: { title, narration, models: picked, voice, quality, part_seconds: partSeconds, prompt: prompt === config?.prompt ? "" : prompt },
       });
       window.location.href = `/t/${t.id}`;
     } catch (e) {
@@ -200,6 +202,10 @@ export default function Home() {
                     <select value={voice} onChange={(e) => setVoice(e.target.value)}>
                       {config?.voices.map((v) => <option key={v}>{v}</option>)}
                     </select>
+                  </div>
+                  <div style={{ flex: 1, minWidth: 200 }}>
+                    <label>Long videos</label>
+                    <PartSelect value={partSeconds} onChange={setPartSeconds} />
                   </div>
                   <div style={{ flex: 1, minWidth: 160 }}>
                     <label>Render quality</label>

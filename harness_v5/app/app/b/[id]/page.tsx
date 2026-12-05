@@ -2,6 +2,7 @@
 
 import { use, useCallback, useEffect, useMemo, useState } from "react";
 import { api, secs, usd } from "@/lib/api";
+import { PartSelect } from "@/lib/ui";
 import type { BookVideo, BookView, Config, ModelInfo, Script } from "@/lib/types";
 
 const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
@@ -17,7 +18,10 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
   const [to, setTo] = useState(1);
   const [model, setModel] = useState("");
   const [videos, setVideos] = useState(3);
-  const [seconds, setSeconds] = useState(60);
+  const [seconds, setSeconds] = useState(120);
+  const [long, setLong] = useState(false);
+  const [minutes, setMinutes] = useState(5);
+  const [partSeconds, setPartSeconds] = useState(60);
   const [language, setLanguage] = useState("en");
   const [notes, setNotes] = useState("");
   const [preview, setPreview] = useState<string | null>(null);
@@ -70,7 +74,7 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
   if (!book) return <div className="wrap">{err ? <div className="banner">{err}</div> : <p className="soft">Loading…</p>}</div>;
   const chars = preview?.length;
   const choices = Array.from(new Set([...(config?.models ?? []), ...picked]));
-  const build = { models: picked, voice, quality };
+  const build = { models: picked, voice, quality, part_seconds: partSeconds };
 
   return (
     <>
@@ -116,10 +120,20 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
                     <input type="number" min={1} max={book.pages} value={from} onChange={(e) => { setFrom(+e.target.value); setPreview(null); }} /></div>
                   <div style={{ width: 110 }}><label>To page</label>
                     <input type="number" min={1} max={book.pages} value={to} onChange={(e) => { setTo(+e.target.value); setPreview(null); }} /></div>
-                  <div style={{ width: 110 }}><label>Videos (at most)</label>
-                    <input type="number" min={1} max={12} value={videos} onChange={(e) => setVideos(+e.target.value)} /></div>
-                  <div style={{ width: 130 }}><label>Seconds each</label>
-                    <input type="number" min={15} max={300} step={5} value={seconds} onChange={(e) => setSeconds(+e.target.value)} /></div>
+                  <div style={{ width: 190 }}><label>Length</label>
+                    <select value={long ? "long" : "short"} onChange={(e) => setLong(e.target.value === "long")}>
+                      <option value="short">a few videos</option>
+                      <option value="long">one long video (chapters)</option>
+                    </select></div>
+                  {long ? (
+                    <div style={{ width: 120 }}><label>Minutes</label>
+                      <input type="number" min={1} max={30} step={0.5} value={minutes} onChange={(e) => setMinutes(+e.target.value)} /></div>
+                  ) : (<>
+                    <div style={{ width: 110 }}><label>Videos (at most)</label>
+                      <input type="number" min={1} max={12} value={videos} onChange={(e) => setVideos(+e.target.value)} /></div>
+                    <div style={{ width: 120 }}><label>Seconds each</label>
+                      <input type="number" min={15} max={600} step={15} value={seconds} onChange={(e) => setSeconds(+e.target.value)} /></div>
+                  </>)}
                   <div style={{ flex: 1, minWidth: 180 }}><label>Language</label>
                     <select value={language} onChange={(e) => setLanguage(e.target.value)}>
                       {config?.languages.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
@@ -131,7 +145,7 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
                 <label>Your notes for the writer (optional)</label>
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. for 12-year-olds; skip the dates; focus on how the engine works" />
                 <div className="row" style={{ marginTop: 12 }}>
-                  <button className="primary" disabled={view!.busy || from > to} onClick={() => act("/scripts", "POST", { from, to, model, videos, seconds, notes, language })}>
+                  <button className="primary" disabled={view!.busy || from > to} onClick={() => act("/scripts", "POST", { from, to, model, videos, seconds, notes, language, long, minutes })}>
                     {view!.busy ? "Writing…" : "Write the transcript"}
                   </button>
                   <button onClick={showPages}>{preview != null ? "Hide the pages" : "Show the pages' text"}</button>
@@ -142,7 +156,7 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
 
               <div className="card">
                 <h2>How the videos are built</h2>
-                <p className="soft small" style={{ marginTop: 0 }}>Each video&apos;s narration becomes a test: spoken once, then every model below writes the whole video in one call.</p>
+                <p className="soft small" style={{ marginTop: 0 }}>Each video&apos;s narration becomes a test: spoken once, then every model below writes the whole video (a long one in parts of the length set, each part by its own call).</p>
                 <div className="picked">
                   {choices.map((m) => (
                     <span key={m} className={`chip ${picked.includes(m) ? "on" : ""}`}
@@ -157,6 +171,8 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
                 <div className="row">
                   <div style={{ flex: 1, minWidth: 180 }}><label>Voice</label>
                     <select value={voice} onChange={(e) => setVoice(e.target.value)}>{config?.voices.map((v) => <option key={v}>{v}</option>)}</select></div>
+                  <div style={{ flex: 1, minWidth: 180 }}><label>Long videos</label>
+                    <PartSelect value={partSeconds} onChange={setPartSeconds} /></div>
                   <div style={{ flex: 1, minWidth: 140 }}><label>Render quality</label>
                     <select value={quality} onChange={(e) => setQuality(e.target.value)}>
                       <option value="l">480p (fastest)</option><option value="m">720p</option><option value="h">1080p (slow)</option>
@@ -189,7 +205,8 @@ function ScriptCard({ s, act, build, canBuild }: {
       </div>
       <div className="stats">
         <span>{s.settings.model}</span>
-        <span>{s.settings.videos} × {s.settings.seconds} s asked</span>
+        <span>{s.settings.long ? `one long video, ${s.settings.minutes} min asked` : `${s.settings.videos} × ${s.settings.seconds} s asked`}</span>
+        {s.chapters && <span>{s.chapters.length} chapters</span>}
         {s.settings.language !== "en" && <span>{s.settings.language}</span>}
         {s.cost != null && <span>cost <b className="money">{usd(s.cost)}</b></span>}
         {s.tokens_in != null && <span>tokens {s.tokens_in?.toLocaleString()} in / {s.tokens_out?.toLocaleString()} out</span>}

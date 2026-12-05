@@ -1,10 +1,16 @@
-export type Attempt = { kind: "write" | "fix"; cost: number; tokens_in?: number; tokens_out?: number; seconds: number; at: number };
+export type Attempt = { kind: "write" | "fix"; cost: number; tokens_in?: number; tokens_out?: number; seconds: number; at: number;
+                        part?: number; continued?: number };
+
+export type JobPart = { k: number; start: number; end: number; status: string; stage?: string; error?: string | null; lines?: number;
+                        cost?: number; render_seconds?: number; video_seconds?: number; drift?: number; fixed?: boolean; edited?: boolean };
+export type Part = { k: number; from: number; to: number; start: number; end: number };
 
 export type Job = {
   id: string; model: string; status: "queued" | "writing" | "rendering" | "done" | "failed" | "stopped";
   stage?: "call" | "check" | "render" | "done"; error?: string | null; attempts: Attempt[]; cost?: number; lines?: number;
   first_try?: boolean; fixed?: boolean; edited?: boolean; render_seconds?: number; video_seconds?: number; drift?: number;
   rating: number | null; notes: string; has_video?: boolean; has_frames?: boolean; has_code?: boolean; started?: number;
+  parts?: JobPart[];
 };
 
 export type Test = {
@@ -12,6 +18,7 @@ export type Test = {
   id: string; title: string; created: number; voice_name: string; language: string; quality: string; prompt: string;
   voice: { status: string; seconds?: number; lines?: number; took?: number; error?: string };
   jobs: Job[];
+  parts?: Part[] | null; split?: { seconds: number };
 };
 
 export type TestView = { test: Test; status: string; narration: string; lines: { text: string; start: number; end: number }[] | null;
@@ -29,7 +36,8 @@ export type BookVideo = { title: string; narration: string; test: string | null;
                           test_info?: { status: string; models: number; rendered: number; cost: number } | null };
 export type Script = { id: string; from: number; to: number; title: string; status: string; started: number; seconds?: number;
                        error?: string; cost?: number; tokens_in?: number; tokens_out?: number;
-                       settings: { model: string; videos: number; seconds: number; notes: string; language: string };
+                       settings: { model: string; videos: number; seconds: number; notes: string; language: string; long?: boolean; minutes?: number };
+                       chapters?: { title: string; minutes: number; words: number }[];
                        videos: BookVideo[] };
 export type Book = { id: string; title: string; name: string; created: number; pages: number; status: string; cost: number;
                      sections: Section[]; scripts: Script[];

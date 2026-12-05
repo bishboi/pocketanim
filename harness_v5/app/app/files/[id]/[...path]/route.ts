@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 const TYPES: Record<string, string> = { mp4: "video/mp4", wav: "audio/wav", jpg: "image/jpeg", py: "text/plain; charset=utf-8",
                                         md: "text/plain; charset=utf-8", log: "text/plain; charset=utf-8", txt: "text/plain; charset=utf-8" };
-const ALLOWED = /^(voice\.wav|narration\.txt|j\d+\/(video\.mp4|frames\.jpg|scene\.py|answer\.md|render\.log|attempts\/\d+-(answer\.md|scene\.py)))$/;
+const ALLOWED = /^(voice\.wav|narration\.txt|j\d+\/(video\.mp4|frames\.jpg|scene\.py|answer\.md|render\.log|attempts\/\d+-(p\d+-)?(answer\.md|scene\.py)|parts\/\d+\/(scene\.py|answer\.md|render\.log|part\.mp4)))$/;
 
 export async function GET(req: Request, ctx: { params: Promise<{ id: string; path: string[] }> }) {
   const { id, path } = await ctx.params;

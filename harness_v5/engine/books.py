@@ -184,8 +184,12 @@ def script(bid: str, body: dict) -> str:
         b["scripts"].append({
             "id": sid, "from": a, "to": z, "title": sec or f"Pages {a}-{z}", "status": "running", "started": time.time(),
             "settings": {"model": str(body.get("model") or "").strip() or script_model(),
-                         "videos": max(1, min(12, int(body.get("videos") or 3))),
-                         "seconds": max(15, min(300, int(body.get("seconds") or 60))),
+                         # one long video in chapters (planned, then each chapter written by its own call), or a
+                         # few short videos in one call
+                         "long": bool(body.get("long")),
+                         "minutes": max(1.0, min(30.0, float(body.get("minutes") or 5))),
+                         "videos": 1 if body.get("long") else max(1, min(12, int(body.get("videos") or 3))),
+                         "seconds": max(15, min(600, int(body.get("seconds") or 120))),
                          "notes": str(body.get("notes") or "")[:2000],
                          "language": body.get("language") if body.get("language") in langs.LANGS else "en"},
             "videos": []})
@@ -200,6 +204,10 @@ def _script(bid: str, sid: str) -> None:
     st = sc["settings"]
     out: dict = {}
     try:
+        if st.get("long"):
+            out.update(_long(bid, sc))
+            out["status"] = "done"
+            return
         system, user = prompts.script_prompt(pages_text(bid, sc["from"], sc["to"]), st["videos"], st["seconds"],
                                              st["notes"], st["language"])
         text, usage, secs = F.chat(st["model"], [{"role": "system", "content": system}, {"role": "user", "content": user}])
@@ -224,6 +232,47 @@ def _script(bid: str, sid: str) -> None:
             _update(bid, put)
         finally:
             _busy.discard(bid)
+
+
+def _long(bid: str, sc: dict) -> dict:
+    """One long video in two steps (one call writes far less than it is asked for): its chapters planned, then every
+    chapter written by its own call, all at once, each told its length and what comes either side. The narration
+    marks each chapter (`# Title`: not spoken; the scene writer sees where chapters start)."""
+    from concurrent.futures import ThreadPoolExecutor
+    st = sc["settings"]
+    pages_ = pages_text(bid, sc["from"], sc["to"])
+    calls: list[dict] = []
+    lock = threading.Lock()
+
+    def call(system: str, user: str, what: str) -> str:
+        text, usage, secs = F.chat(st["model"], [{"role": "system", "content": system}, {"role": "user", "content": user}])
+        with lock:
+            calls.append({"what": what, "cost": usage.get("cost") or 0, "tokens_in": usage.get("prompt_tokens") or 0,
+                          "tokens_out": usage.get("completion_tokens") or 0, "seconds": round(secs, 1)})
+        return text
+    system, user = prompts.outline_prompt(pages_, st["notes"], st["language"], st["minutes"])
+    plan = call(system, user, "the chapters")
+    (bdir(bid) / f"script-{sc['id']}-plan.md").write_text(plan)
+    title, chapters = prompts.parse_outline(plan)
+    if not chapters:
+        raise RuntimeError("the plan had no `CHAPTER:` lines: " + plan[:300])
+
+    def write(k: int) -> list[str]:
+        system, user = prompts.chapter_prompt(pages_, title, chapters, k, st["notes"], st["language"])
+        out = call(system, user, f"chapter {k + 1}")
+        # list marks a model adds taken off; a character's `@name:` and a `{cue}` kept
+        lines = [ln.strip() if ln.lstrip().startswith(("@", "{")) else re.sub(r"^[\s*\-•>#\d.)]*", "", ln).strip()
+                 for ln in out.splitlines()]
+        return [ln for ln in lines if ln and not ln.lower().startswith(("chapter", "title:", "```"))]
+    with ThreadPoolExecutor(max_workers=min(8, len(chapters))) as pool:
+        parts = list(pool.map(write, range(len(chapters))))
+    narration = "\n".join(f"# {c['title']}\n" + "\n".join(p) for c, p in zip(chapters, parts))
+    (bdir(bid) / f"script-{sc['id']}.md").write_text(narration)
+    return {"videos": [{"title": title or sc["title"], "narration": narration, "test": None, "tests": []}],
+            "chapters": [{**c, "words": len(" ".join(p).split())} for c, p in zip(chapters, parts)],
+            "calls": calls, "cost": round(sum(c["cost"] for c in calls), 6),
+            "tokens_in": sum(c["tokens_in"] for c in calls), "tokens_out": sum(c["tokens_out"] for c in calls),
+            "call_seconds": round(max(c["seconds"] for c in calls), 1)}
 
 
 def set_video(bid: str, sid: str, k: int, title: str, narration: str) -> None:
@@ -256,7 +305,8 @@ def build(bid: str, sid: str, which: int | None, body: dict) -> list[str]:
         v = sc["videos"][k]
         t = T.create({"title": f"{b['title']} · {v['title']}", "narration": v["narration"],
                       "models": body.get("models") or [], "voice": body.get("voice"), "quality": body.get("quality"),
-                      "prompt": body.get("prompt") or "", "language": sc["settings"].get("language") or "en"})
+                      "prompt": body.get("prompt") or "", "language": sc["settings"].get("language") or "en",
+                      "part_seconds": body.get("part_seconds")})
         T.update(t["id"], lambda x: x.update(book={"id": bid, "title": b["title"], "script": sid, "video": k,
                                                    "pages": f"{sc['from']}-{sc['to']}"}))
         made.append((k, t["id"]))

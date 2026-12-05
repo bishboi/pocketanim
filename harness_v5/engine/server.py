@@ -112,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
                         jd = d / j["id"]
                         j["has_video"] = (jd / "video.mp4").exists()
                         j["has_frames"] = (jd / "frames.jpg").exists()
-                        j["has_code"] = (jd / "scene.py").exists()
+                        j["has_code"] = (jd / "scene.py").exists() or (jd / "parts" / "1" / "scene.py").exists()
                     return self._json({"test": t, "status": T.status(t),
                                        "narration": (d / "narration.txt").read_text() if (d / "narration.txt").exists() else "",
                                        "lines": (words or {}).get("lines"), "seconds": (words or {}).get("seconds")})
@@ -131,9 +131,9 @@ class Handler(BaseHTTPRequestHandler):
                 if what == "fix" and method == "POST":
                     T.fix_once(tid, jid)
                 elif what == "render" and method == "POST":
-                    threading.Thread(target=T.render_job, args=(tid, jid), daemon=True).start()
+                    threading.Thread(target=T.render_job, args=(tid, jid, None, True), daemon=True).start()
                 elif what == "code" and method == "PUT":
-                    T.save_code(tid, jid, str(b.get("code") or ""))
+                    T.save_code(tid, jid, str(b.get("code") or ""), int(b["part"]) if b.get("part") else None)
                 elif what == "rate" and method == "POST":
                     T.rate(tid, jid, b.get("rating"), b.get("notes") or "")
                 else:

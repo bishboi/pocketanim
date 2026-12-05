@@ -79,7 +79,7 @@ export default function TestPage({ params }: { params: Promise<{ id: string }> }
               voice {t.voice_name} · {t.quality === "l" ? "480p" : t.quality === "h" ? "1080p" : "720p"} ·{" "}
               {t.voice.status === "done" ? `${secs(view.seconds)} spoken` : `voice: ${t.voice.status}`}
               {defaultPrompt != null && t.prompt && t.prompt !== defaultPrompt ? " · its own prompt" : ""}
-              {t.parts ? ` · in ${t.parts.length} parts of ~${t.split?.seconds ?? 60} s` : ""}
+              {t.parts ? ` · in ${t.parts.length} parts of ~${Math.round((view.seconds || 0) / t.parts.length)} s` : ""}
               {t.auto_fix === false ? " · no auto fix" : " · auto fix on"}
             </span>
           </div>
@@ -158,6 +158,7 @@ function JobCard({ tid, j, stamp, voiceSeconds, setVideo, act, show }: {
         {j.first_try != null && <span className={`chip ${j.first_try ? "yes" : "no"}`}>first try: {j.first_try ? "yes" : "no"}</span>}
         {j.fixed && <span className="chip queued">fixed by a call</span>}
         {j.edited && <span className="chip queued">hand edited</span>}
+        {j.repaired && j.repaired.length > 0 && <span className="chip queued" title={j.repaired.join("\n")}>syntax mended (no call)</span>}
       </div>
 
       {j.has_video && !busy ? (
@@ -197,6 +198,7 @@ function JobCard({ tid, j, stamp, voiceSeconds, setVideo, act, show }: {
                   <span className={`chip ${p.status === "written" ? "rendering" : p.status}`}>{pbusy ? `${p.status}…` : p.status}</span>
                   {p.fixed && <span className="chip queued">fixed</span>}
                   {p.edited && <span className="chip queued">edited</span>}
+                  {p.repaired && p.repaired.length > 0 && <span className="chip queued" title={p.repaired.join("\n")}>mended</span>}
                   <span style={{ flex: 1 }} />
                   <span className="soft small">{p.lines ?? "–"} lines · {usd(p.cost)}{p.drift != null ? ` · ${p.drift > 0 ? "+" : ""}${p.drift.toFixed(1)} s` : ""}</span>
                 </div>

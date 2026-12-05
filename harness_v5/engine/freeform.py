@@ -43,6 +43,12 @@ complete Python file with one class `Explainer(Scene)` whose animation plays in 
 - the look: background "#EFE4C8" (cream paper), ink "#1D1C1A", accent "#F7C514" (yellow), also "#D35836" (coral),
   "#2E7D74" (teal), "#2F3B4C" (navy), "#5B8C3A" (green), "#8DB3C7" (sky); bold sans font for titles.
 
+THE CODE: it must run first time, so write it plainly. Build it from small helper methods (one per beat or
+recurring object, each 10-60 lines) that construct() calls in order; keep each statement short (one call or one
+small list a line; no huge nested expressions, no long lambdas); close every bracket on the line or block it opens;
+no code fences or prose inside the file. Reuse helpers instead of repeating near-identical code: a tight file of a few
+hundred lines is better than a long one.
+
 MAPS: never draw a country, coast, continent, island or any map by hand: its shape would be wrong. Every map comes
 from realmap (real borders from Natural Earth; for the past, the states as they stood in a year):
     from realmap import Map
@@ -109,8 +115,8 @@ def narration_lines(words: dict, a: int = 0, b: int | None = None, offset: float
 
 # ---------------------------------------------------------------- long videos, in parts ------------------------------
 
-PART_SECONDS = float(os.environ.get("V5_PART_SECONDS", "60"))     # a part's length, about
-SPLIT_AT = float(os.environ.get("V5_SPLIT_AT", "100"))            # a voice longer than this is made in parts
+PART_SECONDS = float(os.environ.get("V5_PART_SECONDS", "180"))    # a part's length, about
+SPLIT_AT = float(os.environ.get("V5_SPLIT_AT", "1.25"))           # parts only for a voice over 1.25 x a part
 
 PART = """THIS VIDEO IS LONG, SO IT IS MADE IN {n} PARTS, each written by itself (in other calls) and joined end to end.
 You write PART {k} OF {n} ONLY: the lines marked >> below, from {a:.2f} s to {b:.2f} s of the video.
@@ -129,26 +135,30 @@ YOUR PART ({d:.2f} seconds; start-end seconds on YOUR clock, line):
 
 
 def split(words: dict, target: float = PART_SECONDS, at: float = SPLIT_AT) -> list[dict] | None:
-    """The voice cut into parts of about `target` seconds, between lines (at a chapter's start where one is near):
-    [{k, from, to (line indices), start, end (seconds)}]; None when it is short enough for one pass."""
+    """The voice cut into the fewest parts of about `target` seconds or less, cut at even times, each cut moved to
+    the nearest gap between lines (to a chapter's start where one is near): [{k, from, to (line indices), start, end
+    (seconds)}]; None when the voice is under `at` x `target` (one pass)."""
+    import math
     lines, total = words["lines"], float(words["seconds"])
-    if total < at or len(lines) < 4 or target <= 0:
+    if target <= 0 or total <= target * at or len(lines) < 4:
         return None
-    ch = chapters_at(words)
-    groups, first = [], 0
-    for i in range(1, len(lines)):
-        run = lines[i]["start"] - lines[first]["start"]
-        if run >= target or (i in ch and run >= target * 0.4):
-            groups.append([first, i])
-            first = i
-    groups.append([first, len(lines)])
-    if len(groups) > 1 and total - lines[groups[-1][0]]["start"] < target * 0.35:      # a short tail joins the last
-        last = groups.pop()
-        groups[-1][1] = last[1]
-    if len(groups) < 2:
-        return None
-    cuts = [0.0] + [round((lines[a - 1]["end"] + lines[a]["start"]) / 2, 3) for a, _ in groups[1:]] + [total]
-    return [{"k": k + 1, "from": a, "to": b, "start": cuts[k], "end": cuts[k + 1]} for k, (a, b) in enumerate(groups)]
+    n = max(2, math.ceil(total / target))
+    ch = set(chapters_at(words))
+    span = total / n
+    cuts: list[int] = []
+    for i in range(1, n):
+        ideal = i * span
+        lo = cuts[-1] + 1 if cuts else 1
+        options = list(range(lo, len(lines) - (n - 1 - i)))
+        if not options:
+            break
+        near_ch = [j for j in options if j in ch and abs(lines[j]["start"] - ideal) <= span * 0.25]
+        pool = near_ch or options
+        cuts.append(min(pool, key=lambda j: abs(lines[j]["start"] - ideal)))
+    bounds = [0] + cuts + [len(lines)]
+    times = [0.0] + [round((lines[j - 1]["end"] + lines[j]["start"]) / 2, 3) for j in cuts] + [total]
+    return [{"k": k + 1, "from": bounds[k], "to": bounds[k + 1], "start": times[k], "end": times[k + 1]}
+            for k in range(len(bounds) - 1)]
 
 
 def part_message(words: dict, parts: list[dict], k: int) -> str:
@@ -223,6 +233,113 @@ def code_of(text: str) -> str:
     return m.group(1) if m else text
 
 
+# ---------------------------------------------------------------- syntax errors --------------------------------------
+
+def _parse_error(code: str):
+    try:
+        ast.parse(code)
+        return None
+    except SyntaxError as e:
+        return e
+
+
+def repair(code: str, tries: int = 6) -> tuple[str | None, list[str]]:
+    """A syntax slip mended with no model call: the few one-character edits a slip usually needs (a stray or missing
+    bracket, a missing comma or colon, a fence line left in), each kept only if the file then parses (or its first
+    error moves on). (the code mended, or None; what was changed)"""
+    notes: list[str] = []
+    lines = code.splitlines()
+    kept = [l for l in lines if not l.strip().startswith("```")]
+    if len(kept) != len(lines):
+        notes.append("removed a ``` fence line")
+        lines = kept
+    for _ in range(tries):
+        src = "\n".join(lines)
+        e = _parse_error(src)
+        if e is None:
+            return (src + "\n", notes) if notes else (None, notes)
+        n = (e.lineno or 1) - 1
+        if not 0 <= n < len(lines):
+            return None, notes
+        msg = (e.msg or "").lower()
+        col = max(0, (e.offset or 1) - 1)
+        end = max(col + 1, (e.end_offset or col + 2) - 1) if e.end_lineno == e.lineno else len(lines[n])
+        line = lines[n]
+        cands: list[tuple[int, str, str]] = []                 # (line index, new line, what)
+        if msg.startswith("unmatched") and col < len(line) and line[col] in ")]}":
+            cands.append((n, line[:col] + line[col + 1:], f"line {n + 1}: removed a stray '{line[col]}'"))
+        if "forgot a comma" in msg:
+            for c in range(col + 1, min(end + 1, len(line))):
+                if line[c - 1] not in " ,([{" and (line[c] == " " or line[c - 1] in ")]}'\"" or line[c] in "([{'\""
+                                                    or line[c].isalnum() or line[c] == "_"):
+                    cands.append((n, line[:c] + "," + line[c:], f"line {n + 1}: added a missing comma"))
+        if "expected ':'" in msg:
+            cands.append((n, line.rstrip() + ":", f"line {n + 1}: added a missing ':'"))
+        if "never closed" in msg:
+            opener = line[col] if col < len(line) else "("
+            closer = {"(": ")", "[": "]", "{": "}"}.get(opener, ")")
+            for m in range(n, min(n + 8, len(lines))):
+                cands.append((m, lines[m].rstrip() + closer, f"line {m + 1}: closed a '{opener}' left open"))
+        if "does not match opening parenthesis" in msg and col < len(line):
+            want = re.search(r"opening parenthesis '(.)'", e.msg or "")
+            if want:
+                closer = {"(": ")", "[": "]", "{": "}"}[want.group(1)]
+                cands.append((n, line[:col] + closer + line[col + 1:], f"line {n + 1}: '{line[col]}' made '{closer}'"))
+        if "unterminated string" in msg:
+            q = line[col] if col < len(line) and line[col] in "'\"" else '"'
+            body = line.rstrip()
+            tail = len(body) - len(body.rstrip(")]},:"))
+            if tail:
+                cands.append((n, body[:len(body) - tail] + q + body[len(body) - tail:], f"line {n + 1}: closed a string"))
+            cands.append((n, body + q, f"line {n + 1}: closed a string"))
+        done = False
+        for i, new, what in cands:
+            trial = lines[:i] + [new] + lines[i + 1:]
+            e2 = _parse_error("\n".join(trial))
+            if e2 is None or (e2.lineno or 0) > (e.lineno or 0):
+                lines, done = trial, True
+                notes.append(what)
+                break
+        if not done:
+            return None, notes
+    return None, notes
+
+
+PATCH_SYSTEM = "You fix syntax errors in Python code (a Manim scene). You change only what the error needs."
+PATCH = """This file has a syntax error: {msg}. Here are its lines {a}-{b}, numbered (the error is at or near line {n}):
+
+{numbered}
+
+Answer with only the corrected lines {a}-{b}, WITHOUT their numbers, in one ```python block: the same lines with the
+error fixed, the same indentation, nothing else (no other lines, no explanation)."""
+
+
+def syntax_line(error: str) -> int | None:
+    m = re.match(r"syntax error, line (\d+)", error or "")
+    return int(m.group(1)) if m else None
+
+
+def patch_message(code: str, error: str) -> tuple[list[dict], tuple[int, int]]:
+    """A fix for a syntax error that sends and gets back only the lines round it (a few hundred tokens, not the whole
+    file again): the messages, and the lines (a, b) the answer replaces."""
+    src = code.splitlines()
+    n = syntax_line(error) or 1
+    a, b = max(1, n - 20), min(len(src), n + 12)
+    numbered = "\n".join(f"{k:5d}| {src[k - 1]}" for k in range(a, b + 1))
+    msg = (error or "").splitlines()[0].replace("syntax error, ", "")
+    return ([{"role": "system", "content": PATCH_SYSTEM},
+             {"role": "user", "content": PATCH.format(msg=msg, a=a, b=b, n=n, numbered=numbered)}], (a, b))
+
+
+def apply_patch(code: str, answer: str, window: tuple[int, int]) -> str:
+    """The answer's lines put in place of lines a-b (any line numbers it kept taken off)."""
+    a, b = window
+    new = [re.sub(r"^\s{0,4}\d+\| ?", "", l) if re.match(r"^\s{0,4}\d+\|", l) else l
+           for l in code_of(answer).rstrip("\n").splitlines()]
+    src = code.splitlines()
+    return "\n".join(src[:a - 1] + new + src[b:]) + "\n"
+
+
 def _points(node) -> int:
     """How many typed-in points (tuples or lists of 2-3 numbers) a piece of code holds."""
     def num(x):
@@ -253,6 +370,22 @@ def hand_map(tree) -> str | None:
                         f"map yourself: use realmap's Map (m = Map(\"india\"); m[\"France\"]; m.highlight(...); "
                         f"m.pin(...); m.route(...)), which draws the real borders")
     return None
+
+
+def check_file(path: Path) -> tuple[str | None, str | None, list[str]]:
+    """check() on a scene file; a syntax slip mended in place first when it can be (repair(): no model call; the
+    file as written kept beside it as scene.unrepaired.py). (why it cannot run, the Scene, what was mended)"""
+    code = path.read_text()
+    why, scene = check(code)
+    if why and why.startswith("syntax error"):
+        fixed, notes = repair(code)
+        if fixed is not None:
+            why2, scene2 = check(fixed)
+            if why2 is None:
+                path.with_name(path.stem + ".unrepaired.py").write_text(code)
+                path.write_text(fixed)
+                return None, scene2, notes
+    return why, scene, []
 
 
 def check(code: str) -> tuple[str | None, str | None]:

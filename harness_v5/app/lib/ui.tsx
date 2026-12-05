@@ -13,11 +13,12 @@ export function AutoFix({ value, onChange }: { value: boolean; onChange: (v: boo
 
 export function PartSelect({ value, onChange }: { value: number; onChange: (v: number) => void }) {
   return (
-    <select value={value} onChange={(e) => onChange(+e.target.value)} title="A voice over ~100 s is cut into parts; each part is written by its own call (all at once) and the parts are joined">
-      <option value={45}>in parts of ~45 s</option>
-      <option value={60}>in parts of ~60 s</option>
-      <option value={90}>in parts of ~90 s</option>
-      <option value={150}>in parts of ~150 s</option>
+    <select value={value} onChange={(e) => onChange(+e.target.value)}
+            title="A voice longer than 1.25 x the part length is cut into even parts (at a line, a chapter's start where near); each part's code is written by its own call (all at once) and the parts are joined">
+      <option value={90}>in parts of ~1.5 min</option>
+      <option value={120}>in parts of ~2 min</option>
+      <option value={180}>in parts of ~3 min</option>
+      <option value={240}>in parts of ~4 min</option>
       <option value={0}>always one pass</option>
     </select>
   );

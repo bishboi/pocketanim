@@ -3,7 +3,7 @@ export type Attempt = { kind: "write" | "fix"; cost: number; tokens_in?: number;
 
 export type JobPart = { k: number; start: number; end: number; status: string; stage?: string; error?: string | null; lines?: number;
                         cost?: number; render_seconds?: number; video_seconds?: number; drift?: number; fixed?: boolean; edited?: boolean;
-                        has_code?: boolean; auto_fixed?: boolean };
+                        has_code?: boolean; auto_fixed?: boolean; repaired?: string[] };
 export type Part = { k: number; from: number; to: number; start: number; end: number };
 
 export type Job = {
@@ -11,7 +11,7 @@ export type Job = {
   stage?: "call" | "check" | "render" | "done"; error?: string | null; attempts: Attempt[]; cost?: number; lines?: number;
   first_try?: boolean; fixed?: boolean; edited?: boolean; render_seconds?: number; video_seconds?: number; drift?: number;
   rating: number | null; notes: string; has_video?: boolean; has_frames?: boolean; has_code?: boolean; started?: number;
-  parts?: JobPart[];
+  parts?: JobPart[]; repaired?: string[];
 };
 
 export type Test = {

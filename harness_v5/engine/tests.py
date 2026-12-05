@@ -154,7 +154,11 @@ def write(tid: str, jid: str, fix: bool = False) -> None:
     j = job_of(t, jid)
     words = json.loads((d / "words.json").read_text())
     messages = [{"role": "system", "content": t["prompt"]}, {"role": "user", "content": F.narration_message(words)}]
-    if fix:
+    window = None
+    if fix and F.syntax_line(j.get("error") or "") and (jd / "scene.py").exists():
+        # a syntax error: only the lines round it sent and written again
+        messages, window = F.patch_message((jd / "scene.py").read_text(), j.get("error") or "")
+    elif fix:
         messages += [{"role": "assistant", "content": (jd / "answer.md").read_text()},
                      {"role": "user", "content": F.FIX.format(error=j.get("error") or "")}]
     update(tid, lambda t: job_of(t, jid).update(status="writing", error=None, started=time.time()))
@@ -165,12 +169,15 @@ def write(tid: str, jid: str, fix: bool = False) -> None:
         return
     att = {"kind": "fix" if fix else "write", "cost": usage.get("cost") or 0, "tokens_in": usage.get("prompt_tokens"),
            "tokens_out": usage.get("completion_tokens"), "seconds": round(secs, 1), "at": time.time(),
-           "continued": usage.get("continued") or 0}
+           "continued": usage.get("continued") or 0, **({"patch": list(window)} if window else {})}
     (jd / "attempts").mkdir(exist_ok=True)
     n = len(j["attempts"]) + 1
     (jd / "attempts" / f"{n}-answer.md").write_text(text)
-    (jd / "answer.md").write_text(text)
-    code = F.code_of(text)
+    if window:
+        code = F.apply_patch((jd / "scene.py").read_text(), text, window)
+    else:
+        (jd / "answer.md").write_text(text)
+        code = F.code_of(text)
     (jd / "scene.py").write_text(code)
     (jd / "attempts" / f"{n}-scene.py").write_text(code)
 
@@ -178,7 +185,7 @@ def write(tid: str, jid: str, fix: bool = False) -> None:
         jj = job_of(t, jid)
         jj["attempts"].append(att)
         jj.update(cost=round(sum(a["cost"] or 0 for a in jj["attempts"]), 6), lines=len(code.splitlines()),
-                  fixed=jj.get("fixed") or fix, edited=False)
+                  fixed=jj.get("fixed") or fix, edited=False, repaired=None)
     update(tid, put)
     render_job(tid, jid)
 
@@ -188,8 +195,9 @@ def render_job(tid: str, jid: str, only: set[int] | None = None, force: bool = F
         return render_parts(tid, jid, only, force)
     d = tdir(tid)
     jd = d / jid
-    code = (jd / "scene.py").read_text()
-    why, scene = F.check(code)
+    why, scene, mended = F.check_file(jd / "scene.py")
+    if mended:
+        update(tid, lambda t: job_of(t, jid).update(repaired=mended))
     if why:
         def bad(t):
             jj = job_of(t, jid)
@@ -277,7 +285,7 @@ def save_code(tid: str, jid: str, code: str, part: int | None = None) -> None:
 
 def _part_seconds(v) -> float:
     try:
-        return max(0.0, min(300.0, float(v)))
+        return max(0.0, min(600.0, float(v)))
     except (TypeError, ValueError):
         return F.PART_SECONDS
 
@@ -286,7 +294,7 @@ def _split(t: dict, words: dict) -> list[dict] | None:
     sec = (t.get("split") or {}).get("seconds")
     if sec is None or sec <= 0:
         return None
-    return F.split(words, target=sec, at=max(F.SPLIT_AT, sec * 1.6))
+    return F.split(words, target=sec)
 
 
 def _pdir(tid: str, jid: str, k: int) -> Path:
@@ -341,7 +349,11 @@ def _write_part_(tid: str, jid: str, k: int, words: dict, fix: bool) -> None:
     j = job_of(t, jid)
     messages = [{"role": "system", "content": t["prompt"]},
                 {"role": "user", "content": F.part_message(words, t["parts"], k)}]
-    if fix:
+    window = None
+    err = j["parts"][k - 1].get("error") or ""
+    if fix and F.syntax_line(err) and (pd / "scene.py").exists():
+        messages, window = F.patch_message((pd / "scene.py").read_text(), err)
+    elif fix:
         before = ((pd / "answer.md").read_text() if (pd / "answer.md").exists()
                   else "```python\n" + ((pd / "scene.py").read_text() if (pd / "scene.py").exists() else "") + "\n```")
         messages += [{"role": "assistant", "content": before},
@@ -351,12 +363,14 @@ def _write_part_(tid: str, jid: str, k: int, words: dict, fix: bool) -> None:
     except Exception as e:  # noqa: BLE001
         update(tid, lambda t: job_of(t, jid)["parts"][k - 1].update(status="failed", stage="call", error=str(e)[:1500]))
         return
-    code = F.code_of(text)
+    code = F.apply_patch((pd / "scene.py").read_text(), text, window) if window else F.code_of(text)
     att = {"kind": "fix" if fix else "write", "part": k, "cost": usage.get("cost") or 0,
            "tokens_in": usage.get("prompt_tokens"), "tokens_out": usage.get("completion_tokens"),
-           "seconds": round(secs, 1), "at": time.time(), "continued": usage.get("continued") or 0}
+           "seconds": round(secs, 1), "at": time.time(), "continued": usage.get("continued") or 0,
+           **({"patch": list(window)} if window else {})}
     (jd := tdir(tid) / jid / "attempts").mkdir(parents=True, exist_ok=True)
-    (pd / "answer.md").write_text(text)
+    if not window:
+        (pd / "answer.md").write_text(text)
     (pd / "scene.py").write_text(code)
 
     def put(t):
@@ -365,7 +379,7 @@ def _write_part_(tid: str, jid: str, k: int, words: dict, fix: bool) -> None:
         n = len(jj["attempts"])
         pp = jj["parts"][k - 1]
         pp.update(status="written", lines=len(code.splitlines()), cost=round((pp.get("cost") or 0) + att["cost"], 6),
-                  fixed=pp.get("fixed") or fix, edited=False)
+                  fixed=pp.get("fixed") or fix, edited=False, repaired=None)
         jj.update(cost=round(sum(a["cost"] or 0 for a in jj["attempts"]), 6), fixed=jj.get("fixed") or fix,
                   lines=sum(x.get("lines") or 0 for x in jj["parts"]))
         (jd / f"{n}-p{k}-answer.md").write_text(text)
@@ -405,7 +419,9 @@ def render_parts(tid: str, jid: str, only: set[int] | None = None, force: bool =
     def one(k: int) -> None:
         p, pd = parts[k - 1], _pdir(tid, jid, k)
         (pd / "part.mp4").unlink(missing_ok=True)
-        why, scene = F.check((pd / "scene.py").read_text())
+        why, scene, mended = F.check_file(pd / "scene.py")
+        if mended:
+            update(tid, lambda t: job_of(t, jid)["parts"][k - 1].update(repaired=mended))
         if why:
             update(tid, lambda t: job_of(t, jid)["parts"][k - 1].update(status="failed", stage="check", error=why))
             return

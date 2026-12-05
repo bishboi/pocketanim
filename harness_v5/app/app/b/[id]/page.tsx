@@ -24,7 +24,7 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
   const [seconds, setSeconds] = useState(120);
   const [mode, setMode] = useState<Mode>("series");
   const [minutes, setMinutes] = useState(4);
-  const [partSeconds, setPartSeconds] = useState(60);
+  const [partSeconds, setPartSeconds] = useState(180);
   const [autoFix, setAutoFix] = useState(true);
   const [language, setLanguage] = useState("en");
   const [notes, setNotes] = useState("");

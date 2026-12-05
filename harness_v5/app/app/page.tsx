@@ -37,7 +37,7 @@ export default function Home() {
   const [extra, setExtra] = useState("");
   const [voice, setVoice] = useState("");
   const [quality, setQuality] = useState("m");
-  const [partSeconds, setPartSeconds] = useState(60);
+  const [partSeconds, setPartSeconds] = useState(180);
   const [autoFix, setAutoFix] = useState(true);
   const [prompt, setPrompt] = useState("");
   const [showPrompt, setShowPrompt] = useState(false);

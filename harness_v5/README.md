@@ -16,11 +16,17 @@ at the check, so it counts against the model's first try, and Fix once is told t
 
 ## Long videos
 
-- **Parts**: a voice over ~100 s is cut (between lines, at a chapter's start where one is near) into parts of about
-  the length chosen ("Long videos": 45/60/90/150 s, or always one pass). Each part is written by its own call, all at
-  once, told the whole narration and its own lines on its own clock; each is rendered by itself, held or cut to its
-  exact length (so the joined video keeps in step with the voice), and the parts are joined. A failed part is fixed
-  by itself (one call each), and each part's code can be edited.
+- **Parts**: a voice longer than 1.25 x the part length ("Long videos": 1.5/2/3/4 min, 3 by default, or always one
+  pass) is cut into the fewest even parts, each cut at a gap between lines (at a chapter's start where one is near):
+  a video of up to ~3.75 min is written in one pass, a 9-minute one in 3 parts. Each part is written by its own call,
+  all at once, told the whole narration and its own lines on its own clock; each is rendered by itself, held or cut
+  to its exact length (so the joined video keeps in step with the voice), and the parts are joined. A failed part is
+  fixed by itself, and each part's code can be edited.
+- **Syntax errors**: the prompt asks for plain code built from small helper methods (short statements, brackets
+  closed where they open). A slip is first mended with no call (a stray or missing bracket, comma, colon or quote, a
+  fence line: each edit kept only if the file then parses; the file as written is kept as scene.unrepaired.py, and
+  the job says "syntax mended"). One that is left is fixed by sending only the ~30 lines round it and putting back
+  the lines the model returns (a few hundred tokens, not the whole file written again).
 - **Auto fix** (on by default): a job, or a part of a long one, that fails at its check or render gets one fix call
   with its error (a syntax error is shown with the lines round it), once, whatever comes of it. It is counted as a fix:
   the first try stays as it was. Off: nothing is mended unless asked.
@@ -54,7 +60,7 @@ Keys: `OPENROUTER_API_KEY` in `harness_v5/.env.local` (git-ignored; harness_v3's
 is read too). `GEMINI_API_KEY` adds the Gemini voices.
 
 Settings (env): `V5_PYTHON` (default `../.venv3/bin/python`), `V5_MODELS` (the default picks, comma-separated),
-`V5_RENDER_JOBS` (renders at once), `V5_ENGINE_PORT` (8500), `V5_PART_SECONDS` (60), `V5_SPLIT_AT` (100),
+`V5_RENDER_JOBS` (renders at once), `V5_ENGINE_PORT` (8500), `V5_PART_SECONDS` (180), `V5_SPLIT_AT` (1.25),
 `V5_CONTINUES` (3), `V5_MAX_TOKENS` (32000).
 
 ## What is where

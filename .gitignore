@@ -76,3 +76,11 @@ harness_v3/library/inbox/
 harness_v3/books/
 harness_v3/.env
 harness_v3/.env.local
+
+# harness v5: its runs, its keys, the app's install and build
+harness_v5/runs/
+harness_v5/.env.local
+harness_v5/app/node_modules/
+harness_v5/app/.next/
+harness_v5/app/next-env.d.ts
+harness_v5/app/tsconfig.tsbuildinfo

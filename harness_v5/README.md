@@ -22,9 +22,14 @@ at the check, so it counts against the model's first try, and Fix once is told t
   exact length (so the joined video keeps in step with the voice), and the parts are joined. A failed part is fixed
   by itself (one call each), and each part's code can be edited.
 - **Cut-off answers**: an answer that stops at the length limit is continued (`V5_CONTINUES`, 3) and counted.
-- **Long transcripts**: a book's "one long video (chapters)" plans the chapters in one call, then writes every
-  chapter in its own call (harness v3's prompts); `# Chapter` lines mark them for the voice and the scene writer.
-  "A few videos" now allows up to 10 minutes each.
+- **Transcript length** (a book's "Length"):
+  - *several videos, each written by itself* (the default): one call plans the series (as many videos as the pages
+    need, or the number chosen, each about the minutes chosen: 4 by default), then each video is written by its own
+    call, all at once, to its length in words (`V5_WORDS_A_MINUTE`, 135: the voice's pace) and told what the others
+    cover. A video that comes back under 80% of its length is written again at full length (one more call). Videos
+    of 2.5 minutes or more mark their sections (`# Section`), where long videos are cut into parts.
+  - *one long video (chapters)*: the chapters planned in one call, then each chapter written by its own call.
+  - *quick*: a few short videos in one call (the old way).
 
 ## From a PDF
 

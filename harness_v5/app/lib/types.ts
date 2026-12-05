@@ -32,11 +32,14 @@ export type Config = { voices: string[]; prompt: string; models: string[]; key: 
 export type BookRow = { id: string; title: string; created: number; pages: number; status: string; cost: number; scripts: number;
                         videos: number; built: number };
 export type Section = { title: string; level: number; from: number; to: number };
-export type BookVideo = { title: string; narration: string; test: string | null; tests?: string[];
+export type BookVideo = { title: string; narration: string; test: string | null; tests?: string[]; plan?: string; minutes?: number;
+                          target_words?: number; words?: number; expanded?: boolean;
                           test_info?: { status: string; models: number; rendered: number; cost: number } | null };
 export type Script = { id: string; from: number; to: number; title: string; status: string; started: number; seconds?: number;
                        error?: string; cost?: number; tokens_in?: number; tokens_out?: number;
-                       settings: { model: string; videos: number; seconds: number; notes: string; language: string; long?: boolean; minutes?: number };
+                       settings: { model: string; videos: number; seconds: number; notes: string; language: string; long?: boolean; minutes?: number;
+                                   mode?: "series" | "long" | "quick" };
+                       calls?: { what: string; cost: number }[]; series?: string;
                        chapters?: { title: string; minutes: number; words: number }[];
                        videos: BookVideo[] };
 export type Book = { id: string; title: string; name: string; created: number; pages: number; status: string; cost: number;

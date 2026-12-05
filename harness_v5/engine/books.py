@@ -180,15 +180,20 @@ def script(bid: str, body: dict) -> str:
         if a > z:
             raise ValueError("the pages are empty")
         sid = uuid.uuid4().hex[:6]
+        mode = body.get("mode") if body.get("mode") in ("series", "long", "quick") else (
+            "long" if body.get("long") else "series")
         sec = next((s["title"] for s in b["sections"] if s["from"] == a and s["to"] == z), "")
         b["scripts"].append({
             "id": sid, "from": a, "to": z, "title": sec or f"Pages {a}-{z}", "status": "running", "started": time.time(),
             "settings": {"model": str(body.get("model") or "").strip() or script_model(),
-                         # one long video in chapters (planned, then each chapter written by its own call), or a
-                         # few short videos in one call
-                         "long": bool(body.get("long")),
-                         "minutes": max(1.0, min(30.0, float(body.get("minutes") or 5))),
-                         "videos": 1 if body.get("long") else max(1, min(12, int(body.get("videos") or 3))),
+                         # series (the default): the videos planned, then each written by its own call to its
+                         # length; long: one video in chapters; quick: a few short videos in one call
+                         "mode": mode,
+                         "long": mode == "long",
+                         "minutes": max(1.0, min(30.0, float(body.get("minutes") or (8 if mode == "long" else 4)))),
+                         # 0: as many videos as the pages need
+                         "videos": 1 if mode == "long" else max(0, min(12, int(body.get("videos") or 0)))
+                         if mode == "series" else max(1, min(12, int(body.get("videos") or 3))),
                          "seconds": max(15, min(600, int(body.get("seconds") or 120))),
                          "notes": str(body.get("notes") or "")[:2000],
                          "language": body.get("language") if body.get("language") in langs.LANGS else "en"},
@@ -204,8 +209,8 @@ def _script(bid: str, sid: str) -> None:
     st = sc["settings"]
     out: dict = {}
     try:
-        if st.get("long"):
-            out.update(_long(bid, sc))
+        if st.get("mode", "long" if st.get("long") else "quick") in ("long", "series"):
+            out.update(_long(bid, sc) if st.get("long") else _series(bid, sc))
             out["status"] = "done"
             return
         system, user = prompts.script_prompt(pages_text(bid, sc["from"], sc["to"]), st["videos"], st["seconds"],
@@ -232,6 +237,148 @@ def _script(bid: str, sid: str) -> None:
             _update(bid, put)
         finally:
             _busy.discard(bid)
+
+
+# ---------------------------------------------------------------- a series of videos ---------------------------------
+
+WORDS_A_MINUTE = float(os.environ.get("V5_WORDS_A_MINUTE", "135"))   # the voice's pace, pauses between lines included
+
+SERIES_PLAN = """You are a great teacher planning a SERIES of animated explainer videos (in the style of Vox,
+Kurzgesagt, TED-Ed) from pages of a book. Each video is about @MIN@ minutes long and stands on its own, and together
+they cover what the pages teach, in the book's order. Plan them; write only this, nothing else:
+
+SERIES: the series' title
+VIDEO: a short title | what it tells, from the pages (3-6 sentences: its question, the events, people, numbers and
+ideas it covers, in order, and the answer it ends on) | MINUTES
+
+@COUNT@. MINUTES is its length (e.g. 4.5), about @MIN@. Give each video one clear question and enough of the pages to
+fill its minutes with real content: their examples, people, numbers, causes and consequences, the wrong ideas people
+had. Facts come from the pages only: no invented events, people, quotes, numbers or dates; when the pages hold less
+than the videos need, plan fewer or shorter videos rather than pad."""
+
+SERIES_VIDEO = """You write the narration of ONE animated explainer video (Vox, Kurzgesagt, TED-Ed), part of a series
+made from pages of a book. Write only its spoken lines, one sentence a line, about WORDS words (it is spoken in about
+MIN minutes: that length matters, use the pages' depth to fill it, never padding), nothing else: no title, no notes.
+SECTIONS
+""" + prompts.SCRIPT.split("HOW A GREAT TEACHER TELLS IT:", 1)[1].replace(
+    "\n- One story with one big question, asked in the first video and answered by the last. Each video picks up where the\n"
+    "  one before leaves off and ends on something open that the next one answers (the last ends on the answer).", "") + """
+- It stands on its own: open with a hook (a scene, a puzzle, a surprising number) and its question in the first
+  lines, answer it by the end, and end on one line that opens the next video's question (the last video: on a line
+  that looks back over the series).
+- Never tell what another video of the series tells (their plans are below); a one-line reminder is enough."""
+
+SECTIONS = """Mark its 2-5 sections with a line `# Section title` before each (not spoken: they help the animation;
+the first one before the first line)."""
+
+EXPAND = """That narration is WORDS_NOW words; it must be about WORDS words (MIN minutes). Write the whole narration again
+at full length: keep what works, and go deeper with what the pages hold (another example, a number made tangible, a
+cause or consequence, a wrong idea and why it fails, a moment told as a scene). Only the spoken lines (and `# Section`
+lines), one sentence a line, nothing else."""
+
+
+def _parse_series(text: str) -> tuple[str, list[dict]]:
+    title, out = "", []
+    for line in text.splitlines():
+        s = line.strip().strip("*").strip()
+        low = s.lower()
+        if low.startswith("series:"):
+            title = s.split(":", 1)[1].strip(" *#")
+        elif low.startswith("video"):
+            body = s.split(":", 1)[1] if ":" in s else s[5:]
+            parts = [p.strip() for p in body.split("|")]
+            if not parts or not parts[0]:
+                continue
+            m = re.search(r"\d+(?:\.\d+)?", parts[-1]) if len(parts) > 2 else None
+            out.append({"title": parts[0].strip(" *#"), "plan": parts[1] if len(parts) > 1 else "",
+                        "minutes": max(0.5, min(30.0, float(m.group(0)))) if m else None})
+    return title, out
+
+
+def words_of(narration: str) -> int:
+    """The spoken words (a `# Section` line is not spoken)."""
+    return sum(len(ln.split()) for ln in narration.splitlines() if ln.strip() and not ln.lstrip().startswith("#"))
+
+
+def _clean(out: str) -> list[str]:
+    lines = []
+    for ln in out.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("```") or s.lower().startswith(("title:", "video:")):
+            continue
+        if s.startswith("#"):
+            t = s.lstrip("#").strip(" *")
+            if t:
+                lines.append(f"# {t}")
+            continue
+        lines.append(s if s.startswith(("@", "{")) else re.sub(r"^[\s*\-•>\d.)]*", "", s).strip())
+    return [ln for ln in lines if ln]
+
+
+def _series(bid: str, sc: dict) -> dict:
+    """Several videos, each long enough to tell its part well: the series planned in one call, then each video
+    written by its own call (all at once) to its length in words, told what the others cover; a video that comes
+    back under 80% of its length is written again at full length (one more call)."""
+    from concurrent.futures import ThreadPoolExecutor
+    st = sc["settings"]
+    pages_ = pages_text(bid, sc["from"], sc["to"])
+    lang = prompts.SCRIPT_LANG.get(st["language"] or "en", "")
+    calls: list[dict] = []
+    lock = threading.Lock()
+
+    def call(messages: list[dict], what: str) -> str:
+        text, usage, secs = F.chat(st["model"], messages)
+        with lock:
+            calls.append({"what": what, "cost": usage.get("cost") or 0, "tokens_in": usage.get("prompt_tokens") or 0,
+                          "tokens_out": usage.get("completion_tokens") or 0, "seconds": round(secs, 1)})
+        return text
+    mins = st["minutes"]
+    count = (f"Plan exactly {st['videos']} video{'s' if st['videos'] != 1 else ''}" if st["videos"] else
+             f"Plan as many videos as the pages need (each about {mins:g} minutes; at most 12)")
+    system = SERIES_PLAN.replace("@MIN@", f"{mins:g}").replace("@COUNT@", count) + lang
+    user = (f"THE TEACHER'S NOTES: {st['notes']}\n" if st["notes"].strip() else "") + f"THE PAGES:\n{pages_}"
+    plan = call([{"role": "system", "content": system}, {"role": "user", "content": user}], "the plan")
+    (bdir(bid) / f"script-{sc['id']}-plan.md").write_text(plan)
+    title, videos = _parse_series(plan)
+    if not videos:
+        raise RuntimeError("the plan had no `VIDEO:` lines: " + plan[:300])
+    videos = videos[:12]
+    for v in videos:
+        v["minutes"] = v["minutes"] or mins
+
+    def write(k: int) -> dict:
+        v = videos[k]
+        words = int(v["minutes"] * WORDS_A_MINUTE)
+        system = (SERIES_VIDEO.replace("WORDS", str(words)).replace("MIN", f"{v['minutes']:g}")
+                  .replace("SECTIONS", SECTIONS if v["minutes"] >= 2.5 else "") + lang)
+        plan_ = "\n".join(f"{'>> ' if i == k else '   '}{i + 1}. {x['title']}: {x['plan']} ({x['minutes']:g} min)"
+                           for i, x in enumerate(videos))
+        user = (f"THE SERIES: {title}\nITS VIDEOS (>> is the one you write):\n{plan_}\n"
+                + (f"THE TEACHER'S NOTES: {st['notes']}\n" if st["notes"].strip() else "")
+                + f"\nWrite video {k + 1}, \"{v['title']}\": about {words} words, one sentence a line."
+                + f"\n\nTHE PAGES:\n{pages_}")
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        out = call(msgs, f"video {k + 1}")
+        lines = _clean(out)
+        n = words_of("\n".join(lines))
+        expanded = False
+        if n < 0.8 * words:                     # too short: written again at full length (once)
+            more = call(msgs + [{"role": "assistant", "content": out},
+                                {"role": "user", "content": EXPAND.replace("WORDS_NOW", str(n)).replace(
+                                    "WORDS", str(words)).replace("MIN", f"{v['minutes']:g}")}], f"video {k + 1}: longer")
+            longer = _clean(more)
+            if words_of("\n".join(longer)) > n:
+                lines, expanded = longer, True
+        narration = "\n".join(lines)
+        return {"title": v["title"], "plan": v["plan"], "minutes": v["minutes"], "target_words": words,
+                "words": words_of(narration), "expanded": expanded, "narration": narration, "test": None, "tests": []}
+    with ThreadPoolExecutor(max_workers=min(8, len(videos))) as pool:
+        made = list(pool.map(write, range(len(videos))))
+    (bdir(bid) / f"script-{sc['id']}.md").write_text(
+        "\n\n".join(f"VIDEO: {v['title']}\n{v['narration']}" for v in made))
+    return {"videos": made, "series": title, "calls": calls, "cost": round(sum(c["cost"] for c in calls), 6),
+            "tokens_in": sum(c["tokens_in"] for c in calls), "tokens_out": sum(c["tokens_out"] for c in calls),
+            "call_seconds": round(sum(c["seconds"] for c in calls), 1)}
 
 
 def _long(bid: str, sc: dict) -> dict:
@@ -279,6 +426,7 @@ def set_video(bid: str, sid: str, k: int, title: str, narration: str) -> None:
     def go(b):
         v = next(s for s in b["scripts"] if s["id"] == sid)["videos"][k]
         v.update(title=title.strip() or v["title"], narration=narration.strip() or v["narration"])
+        v["words"] = words_of(v["narration"])
     _update(bid, go)
 
 

@@ -5,7 +5,10 @@ import { api, secs, usd } from "@/lib/api";
 import { PartSelect } from "@/lib/ui";
 import type { BookVideo, BookView, Config, ModelInfo, Script } from "@/lib/types";
 
-const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
+type Mode = "series" | "long" | "quick";
+const WPM = 135;     // the voice's pace (pauses between lines included)
+const words = (s: string) => s.split("\n").filter((l) => !l.trim().startsWith("#")).join(" ").split(/\s+/).filter(Boolean).length;
+const mmss = (sec: number) => (sec < 60 ? `${Math.round(sec)} s` : `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, "0")} min`);
 
 export default function BookPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -17,10 +20,10 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
   const [from, setFrom] = useState(1);
   const [to, setTo] = useState(1);
   const [model, setModel] = useState("");
-  const [videos, setVideos] = useState(3);
+  const [videos, setVideos] = useState(0);
   const [seconds, setSeconds] = useState(120);
-  const [long, setLong] = useState(false);
-  const [minutes, setMinutes] = useState(5);
+  const [mode, setMode] = useState<Mode>("series");
+  const [minutes, setMinutes] = useState(4);
   const [partSeconds, setPartSeconds] = useState(60);
   const [language, setLanguage] = useState("en");
   const [notes, setNotes] = useState("");
@@ -120,19 +123,27 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
                     <input type="number" min={1} max={book.pages} value={from} onChange={(e) => { setFrom(+e.target.value); setPreview(null); }} /></div>
                   <div style={{ width: 110 }}><label>To page</label>
                     <input type="number" min={1} max={book.pages} value={to} onChange={(e) => { setTo(+e.target.value); setPreview(null); }} /></div>
-                  <div style={{ width: 190 }}><label>Length</label>
-                    <select value={long ? "long" : "short"} onChange={(e) => setLong(e.target.value === "long")}>
-                      <option value="short">a few videos</option>
+                  <div style={{ width: 290 }}><label>Length</label>
+                    <select value={mode} onChange={(e) => { const m = e.target.value as Mode; setMode(m); setMinutes(m === "long" ? 8 : 4); setVideos(m === "quick" ? 3 : 0); }}>
+                      <option value="series">several videos, each written by itself</option>
                       <option value="long">one long video (chapters)</option>
+                      <option value="quick">quick: a few short videos, one call</option>
                     </select></div>
-                  {long ? (
-                    <div style={{ width: 120 }}><label>Minutes</label>
-                      <input type="number" min={1} max={30} step={0.5} value={minutes} onChange={(e) => setMinutes(+e.target.value)} /></div>
-                  ) : (<>
+                  {mode === "quick" ? (<>
                     <div style={{ width: 110 }}><label>Videos (at most)</label>
                       <input type="number" min={1} max={12} value={videos} onChange={(e) => setVideos(+e.target.value)} /></div>
                     <div style={{ width: 120 }}><label>Seconds each</label>
                       <input type="number" min={15} max={600} step={15} value={seconds} onChange={(e) => setSeconds(+e.target.value)} /></div>
+                  </>) : (<>
+                    {mode === "series" && (
+                      <div style={{ width: 120 }}><label>Videos</label>
+                        <select value={videos} onChange={(e) => setVideos(+e.target.value)}>
+                          <option value={0}>as needed</option>
+                          {[1, 2, 3, 4, 5, 6, 8, 10, 12].map((n) => <option key={n} value={n}>{n}</option>)}
+                        </select></div>
+                    )}
+                    <div style={{ width: 130 }}><label>{mode === "series" ? "Minutes each" : "Minutes"}</label>
+                      <input type="number" min={1} max={30} step={0.5} value={minutes} onChange={(e) => setMinutes(+e.target.value)} /></div>
                   </>)}
                   <div style={{ flex: 1, minWidth: 180 }}><label>Language</label>
                     <select value={language} onChange={(e) => setLanguage(e.target.value)}>
@@ -145,7 +156,7 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
                 <label>Your notes for the writer (optional)</label>
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. for 12-year-olds; skip the dates; focus on how the engine works" />
                 <div className="row" style={{ marginTop: 12 }}>
-                  <button className="primary" disabled={view!.busy || from > to} onClick={() => act("/scripts", "POST", { from, to, model, videos, seconds, notes, language, long, minutes })}>
+                  <button className="primary" disabled={view!.busy || from > to} onClick={() => act("/scripts", "POST", { from, to, model, videos, seconds, notes, language, mode, minutes })}>
                     {view!.busy ? "Writing…" : "Write the transcript"}
                   </button>
                   <button onClick={showPages}>{preview != null ? "Hide the pages" : "Show the pages' text"}</button>
@@ -205,7 +216,10 @@ function ScriptCard({ s, act, build, canBuild }: {
       </div>
       <div className="stats">
         <span>{s.settings.model}</span>
-        <span>{s.settings.long ? `one long video, ${s.settings.minutes} min asked` : `${s.settings.videos} × ${s.settings.seconds} s asked`}</span>
+        <span>{s.settings.long ? `one long video, ${s.settings.minutes} min asked`
+          : s.settings.mode === "series" ? `${s.settings.videos || "as many"} video${s.settings.videos === 1 ? "" : "s"} × ~${s.settings.minutes} min asked`
+          : `${s.settings.videos} × ${s.settings.seconds} s asked`}</span>
+        {s.calls && <span>{s.calls.length} calls</span>}
         {s.chapters && <span>{s.chapters.length} chapters</span>}
         {s.settings.language !== "en" && <span>{s.settings.language}</span>}
         {s.cost != null && <span>cost <b className="money">{usd(s.cost)}</b></span>}
@@ -246,9 +260,14 @@ function VideoEdit({ sid, k, v, act, build, canBuild }: {
         <span className="soft">{k + 1}.</span>
         <input value={title} onChange={(e) => setTitle(e.target.value)} style={{ fontWeight: 600 }} />
       </div>
+      {v.plan && <div className="soft small" style={{ margin: "4px 0 0 22px" }}>{v.plan}</div>}
       <textarea rows={Math.min(12, Math.max(4, text.split("\n").length + 1))} value={text} onChange={(e) => setText(e.target.value)} />
       <div className="row">
-        <span className="soft small">{n} words ≈ {Math.round(n / 2.4)} s · {text.split("\n").filter((l) => l.trim()).length} lines</span>
+        <span className="soft small">
+          {n} words ≈ {mmss((n / WPM) * 60)}
+          {v.target_words ? <> of ~{mmss((v.target_words / WPM) * 60)} asked{n < 0.8 * v.target_words ? <b style={{ color: "var(--warn)" }}> (short)</b> : n > 1.4 * v.target_words ? <b style={{ color: "var(--warn)" }}> (long)</b> : ""}</> : ""}
+          {v.expanded ? " · lengthened once" : ""} · {text.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")).length} lines
+        </span>
         {dirty && <button onClick={() => act(`/scripts/${sid}/videos/${k}`, "PUT", { title, narration: text })}>Save the edit</button>}
         <span style={{ flex: 1 }} />
         {v.test && ti && (

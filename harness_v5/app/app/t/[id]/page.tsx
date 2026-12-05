@@ -80,6 +80,7 @@ export default function TestPage({ params }: { params: Promise<{ id: string }> }
               {t.voice.status === "done" ? `${secs(view.seconds)} spoken` : `voice: ${t.voice.status}`}
               {defaultPrompt != null && t.prompt && t.prompt !== defaultPrompt ? " · its own prompt" : ""}
               {t.parts ? ` · in ${t.parts.length} parts of ~${t.split?.seconds ?? 60} s` : ""}
+              {t.auto_fix === false ? " · no auto fix" : " · auto fix on"}
             </span>
           </div>
           {t.voice.status === "failed" && <div className="err">{t.voice.error}</div>}
@@ -200,9 +201,9 @@ function JobCard({ tid, j, stamp, voiceSeconds, setVideo, act, show }: {
                   <span className="soft small">{p.lines ?? "–"} lines · {usd(p.cost)}{p.drift != null ? ` · ${p.drift > 0 ? "+" : ""}${p.drift.toFixed(1)} s` : ""}</span>
                 </div>
                 {p.error && !pbusy && <div className="err" style={{ maxHeight: 110, marginTop: 4 }}>{p.stage ? `at the ${p.stage}: ` : ""}{p.error}</div>}
-                {!pbusy && p.status !== "queued" && (
+                {!pbusy && (
                   <div className="row small" style={{ marginTop: 4 }}>
-                    {p.lines != null && <button onClick={() => show(`${j.model} · part ${p.k}: scene.py`, `${pf}/scene.py`, busy ? undefined : { jid: j.id, part: p.k })}>{busy ? "Code" : "Edit code"}</button>}
+                    {p.has_code && <button onClick={() => show(`${j.model} · part ${p.k}: scene.py`, `${pf}/scene.py`, busy ? undefined : { jid: j.id, part: p.k })}>{busy ? "Code" : "Edit code"}</button>}
                     {j.attempts.some((a) => a.part === p.k) && <button onClick={() => show(`${j.model} · part ${p.k}: the answer`, `${pf}/answer.md`)}>Answer</button>}
                     {(p.stage === "render" || p.status === "done") && <button onClick={() => show(`${j.model} · part ${p.k}: render log`, `${pf}/render.log`)}>Log</button>}
                   </div>
@@ -214,14 +215,17 @@ function JobCard({ tid, j, stamp, voiceSeconds, setVideo, act, show }: {
       )}
 
       <div className="row" style={{ marginTop: 8 }}>
-        {j.parts && j.status === "failed" && j.parts.some((p) => p.status === "failed") && (
+        {j.parts && !busy && j.parts.some((p) => p.status === "failed") && (
           <button className="primary" onClick={() => act(`jobs/${j.id}/fix`)}>
             Fix the failed parts ({j.parts.filter((p) => p.status === "failed").length} call{j.parts.filter((p) => p.status === "failed").length === 1 ? "" : "s"})
           </button>
         )}
-        {!j.parts && j.status === "failed" && j.stage !== "call" && <button className="primary" onClick={() => act(`jobs/${j.id}/fix`)}>Fix once (1 call)</button>}
-        {!j.parts && j.status === "failed" && j.stage === "call" && <button onClick={() => act(`jobs/${j.id}/fix`)}>Call again</button>}
-        {j.has_code && !busy && <button onClick={() => act(`jobs/${j.id}/render`)}>Re-render</button>}
+        {!j.parts && (j.status === "failed" || j.status === "stopped") && j.stage !== "call" && <button className="primary" onClick={() => act(`jobs/${j.id}/fix`)}>Fix once (1 call)</button>}
+        {!j.parts && (j.status === "failed" || j.status === "stopped") && j.stage === "call" && <button onClick={() => act(`jobs/${j.id}/fix`)}>Call again</button>}
+        {j.has_code && !busy && <button onClick={() => act(`jobs/${j.id}/render`)}
+                                         title={j.parts ? "the parts whose video is missing or older than their code, then the join" : ""}>
+          {j.parts ? "Render what is missing" : "Re-render"}</button>}
+        {j.parts && j.has_code && !busy && <button onClick={() => { if (confirm("Render every part again?")) act(`jobs/${j.id}/render`, "POST", { force: true }); }}>Re-render all</button>}
         {!j.parts && j.has_code && <button onClick={() => show(`${j.model}: scene.py`, `${j.id}/scene.py`, busy ? undefined : { jid: j.id })}>{busy ? "Code" : "Edit code"}</button>}
         {!j.parts && j.attempts.length > 0 && <button onClick={() => show(`${j.model}: the answer`, `${j.id}/answer.md`)}>Answer</button>}
         {!j.parts && (j.stage === "render" || j.status === "done") && <button onClick={() => show(`${j.model}: render log`, `${j.id}/render.log`)}>Log</button>}

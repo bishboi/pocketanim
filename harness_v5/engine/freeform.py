@@ -260,7 +260,11 @@ def check(code: str) -> tuple[str | None, str | None]:
     try:
         tree = ast.parse(code)
     except SyntaxError as e:
-        return f"syntax error, line {e.lineno}: {e.msg}", None
+        # the lines round it, so the error can be seen (and fixed) without opening the code
+        src = code.splitlines()
+        n = e.lineno or 0
+        near = "\n".join(f"{'>' if k == n else ' '}{k:4d}| {src[k - 1]}" for k in range(max(1, n - 3), min(len(src), n + 2) + 1))
+        return f"syntax error, line {n}: {e.msg}\n{near}", None
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
             bad = [a.name for a in n.names if a.name.split(".")[0] not in ALLOWED]
@@ -328,10 +332,12 @@ def render_silent(work: Path, code_file: Path, scene: str, quality: str, procs: 
 def fit(silent: Path, seconds: float, out: Path) -> None:
     """A part's video made exactly `seconds` long (its last frame held, or its end cut), so the parts joined keep
     in step with the voice."""
+    tmp = out.with_name(out.stem + ".tmp.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(silent), "-vf",
                     f"tpad=stop_mode=clone:stop_duration={max(0.0, seconds) + 1:.3f},setpts=PTS-STARTPTS",
                     "-t", f"{seconds:.3f}", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-                    "-pix_fmt", "yuv420p", str(out)], check=True)
+                    "-pix_fmt", "yuv420p", str(tmp)], check=True)
+    tmp.replace(out)                            # (whole or not at all: a restart never finds half a part)
 
 
 def join(parts: list[Path], out: Path) -> None:

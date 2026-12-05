@@ -107,6 +107,9 @@ def create(body: dict) -> dict:
          "prompt": str(body.get("prompt") or "").strip() or F.PROMPT, "voice": {"status": "waiting"},
          # a long voice made in parts (each written by its own call), `seconds` about each; 0: always one pass
          "split": {"seconds": _part_seconds(body.get("part_seconds"))},
+         # a job (or a part) that fails at the check or the render gets one fix call by itself (counted as a fix:
+         # the first try stays as it was); off: nothing is mended unless asked
+         "auto_fix": body.get("auto_fix") is not False,
          "jobs": [{"id": f"j{k + 1}", "model": m, "status": "queued", "attempts": [], "rating": None, "notes": ""}
                   for k, m in enumerate(dict.fromkeys(models))]}
     save(t)
@@ -192,7 +195,7 @@ def render_job(tid: str, jid: str, only: set[int] | None = None, force: bool = F
             jj = job_of(t, jid)
             jj.update(status="failed", stage="check", error=why)
             _settle_first(jj, False)
-        update(tid, bad)
+        _auto_fix(update(tid, bad), tid, jid)
         return
     update(tid, lambda t: job_of(t, jid).update(status="rendering", stage="render"))
     with _renders:
@@ -216,7 +219,18 @@ def render_job(tid: str, jid: str, only: set[int] | None = None, force: bool = F
         else:
             jj.update(status="failed", stage="render", error=r["error"])
         _settle_first(jj, r["ok"])
-    update(tid, put)
+    t = update(tid, put)
+    _auto_fix(t, tid, jid)
+
+
+def _auto_fix(t: dict, tid: str, jid: str) -> None:
+    """A single-pass job that failed at its check or render, never fixed nor edited: one fix call (auto_fix)."""
+    j = job_of(t, jid)
+    if (t.get("auto_fix", True) and tid not in _stop and j["status"] == "failed" and j.get("stage") in ("check", "render")
+            and not any(a["kind"] == "fix" for a in j["attempts"]) and not j.get("edited") and j["attempts"]
+            and not j.get("auto_fixed")):
+        update(tid, lambda t: job_of(t, jid).update(auto_fixed=True))
+        write(tid, jid, fix=True)
 
 
 def _settle_first(j: dict, ok: bool) -> None:
@@ -279,7 +293,7 @@ def _pdir(tid: str, jid: str, k: int) -> Path:
     return tdir(tid) / jid / "parts" / str(k)
 
 
-def write_parts(tid: str, jid: str, fix: bool = False) -> None:
+def write_parts(tid: str, jid: str, fix: bool = False, only: list[int] | None = None) -> None:
     """Each part of the video written by its own call, all at once (`fix`: only the parts that failed, each one more
     call with its error), then the parts rendered and joined."""
     t = load(tid)
@@ -288,7 +302,7 @@ def write_parts(tid: str, jid: str, fix: bool = False) -> None:
     parts = t["parts"]
     j = job_of(t, jid)
     if fix and j.get("parts"):
-        ks = [p["k"] for p in j["parts"] if p.get("status") == "failed"]
+        ks = [p["k"] for p in j["parts"] if p.get("status") == "failed" and (only is None or p["k"] in only)]
     else:
         ks = [p["k"] for p in parts]
 
@@ -307,10 +321,20 @@ def write_parts(tid: str, jid: str, fix: bool = False) -> None:
         th.join()
     if tid in _stop:
         return
-    render_parts(tid, jid, set(ks))
+    # the parts whose call came back (a failed call keeps its old code: not rendered again for it)
+    done = {p["k"] for p in job_of(load(tid), jid)["parts"] if p["k"] in ks and p.get("status") == "written"}
+    render_parts(tid, jid, done)
 
 
 def _write_part(tid: str, jid: str, k: int, words: dict, fix: bool) -> None:
+    try:
+        _write_part_(tid, jid, k, words, fix)
+    except Exception as e:  # noqa: BLE001 -- the part is marked failed, never left "writing"
+        traceback.print_exc()
+        update(tid, lambda t: job_of(t, jid)["parts"][k - 1].update(status="failed", stage="call", error=str(e)[:1500]))
+
+
+def _write_part_(tid: str, jid: str, k: int, words: dict, fix: bool) -> None:
     t = load(tid)
     pd = _pdir(tid, jid, k)
     pd.mkdir(parents=True, exist_ok=True)
@@ -318,7 +342,9 @@ def _write_part(tid: str, jid: str, k: int, words: dict, fix: bool) -> None:
     messages = [{"role": "system", "content": t["prompt"]},
                 {"role": "user", "content": F.part_message(words, t["parts"], k)}]
     if fix:
-        messages += [{"role": "assistant", "content": (pd / "answer.md").read_text()},
+        before = ((pd / "answer.md").read_text() if (pd / "answer.md").exists()
+                  else "```python\n" + ((pd / "scene.py").read_text() if (pd / "scene.py").exists() else "") + "\n```")
+        messages += [{"role": "assistant", "content": before},
                      {"role": "user", "content": F.FIX.format(error=j["parts"][k - 1].get("error") or "")}]
     try:
         text, usage, secs = F.chat(j["model"], messages)
@@ -357,15 +383,21 @@ def render_parts(tid: str, jid: str, only: set[int] | None = None, force: bool =
     if not j.get("parts"):
         j["parts"] = [{"k": p["k"], "start": p["start"], "end": p["end"], "status": "queued"} for p in parts]
         update(tid, lambda t: job_of(t, jid).update(parts=j["parts"]))
-    todo = []
+    todo, ready = [], []
     for p in parts:
         k, pd = p["k"], _pdir(tid, jid, p["k"])
         out, code = pd / "part.mp4", pd / "scene.py"
         if not code.exists():
             continue
         fresh = out.exists() and out.stat().st_mtime >= code.stat().st_mtime
-        if force or (only and k in only) or not fresh:
+        failed = (j["parts"][k - 1].get("status") == "failed") if j.get("parts") else False
+        # asked for, or its video missing or older than its code (a part that failed waits for its fix or an edit)
+        if force or (only and k in only) or (not fresh and not failed):
             todo.append(k)
+        elif fresh and not failed:
+            ready.append(k)             # its video is there (made before a restart): it counts as done
+    update(tid, lambda t: [job_of(t, jid)["parts"][k - 1].update(status="done", stage="done", error=None)
+                           for k in ready if job_of(t, jid)["parts"][k - 1].get("status") != "done"])
     update(tid, lambda t: (job_of(t, jid).update(status="rendering", stage="render"),
                            [job_of(t, jid)["parts"][k - 1].update(status="rendering", error=None, stage="render")
                             for k in todo]))
@@ -435,7 +467,16 @@ def render_parts(tid: str, jid: str, only: set[int] | None = None, force: bool =
         # its one pass: every part's first answer rendered, none fixed or edited
         if "first_try" not in jj and all(a["kind"] == "write" for a in jj["attempts"]) and not jj.get("edited"):
             jj["first_try"] = result["status"] == "done"
-    update(tid, put)
+    t = update(tid, put)
+    # auto fix: each part that failed at its check or render and has had no fix (nor a hand edit) gets one
+    if t.get("auto_fix", True) and tid not in _stop:
+        again = [p["k"] for p in job_of(t, jid)["parts"] if p.get("status") == "failed"
+                 and p.get("stage") in ("check", "render") and not p.get("fixed") and not p.get("edited")
+                 and not p.get("auto_fixed")]
+        if again:
+            # marked first: a part gets one automatic fix, whatever comes of it
+            update(tid, lambda t: [job_of(t, jid)["parts"][k - 1].update(auto_fixed=True) for k in again])
+            write_parts(tid, jid, fix=True, only=again)
 
 
 def rate(tid: str, jid: str, rating, notes: str) -> None:
@@ -516,10 +557,14 @@ def summary() -> list[dict]:
     return sorted(out, key=lambda s: (-(s["avg_rating"] or 0), -s["first_try_rate"]))
 
 
-def restore() -> None:
-    """At start: jobs a restart left half done are marked stopped (Fix once or a re-render picks them up)."""
+def restore() -> list[tuple[str, str]]:
+    """At start: what a restart left half done. A call that was running is lost (its job, or its part, is marked
+    failed: Fix once / Fix the failed parts calls again); a render that was running is started again from the code
+    on disk (its (test, job) returned, for the server to resume)."""
+    resume: list[tuple[str, str]] = []
     if not RUNS.exists():
-        return
+        return resume
+    lost = "the server restarted during this call"
     for f in RUNS.glob("*/test.json"):
         try:
             t = json.loads(f.read_text())
@@ -527,11 +572,29 @@ def restore() -> None:
             continue
         changed = False
         for j in t["jobs"]:
-            if j["status"] in ("queued", "writing", "rendering"):
-                j.update(status="stopped", error="the server restarted")
+            if j.get("parts"):
+                busy = False
+                for p in j["parts"]:
+                    if p.get("status") in ("queued", "writing"):
+                        p.update(status="failed", stage="call", error=lost)
+                        changed = True
+                    elif p.get("status") in ("rendering", "written"):
+                        p.update(status="written", error=None)
+                        busy = changed = True
+                if busy:
+                    j.update(status="rendering", stage="render", error=None)
+                    resume.append((t["id"], j["id"]))
+                elif j["status"] in ("queued", "writing", "rendering"):
+                    j.update(status="failed", stage="call", error=lost)
+                    changed = True
+            elif j["status"] == "rendering" and (f.parent / j["id"] / "scene.py").exists():
+                resume.append((t["id"], j["id"]))
+            elif j["status"] in ("queued", "writing", "rendering"):
+                j.update(status="failed", stage="call", error=lost)
                 changed = True
         if t.get("voice", {}).get("status") == "running":
             t["voice"].update(status="failed", error="the server restarted")
             changed = True
         if changed:
             f.write_text(json.dumps(t, indent=1))
+    return resume

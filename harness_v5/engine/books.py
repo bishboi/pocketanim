@@ -454,7 +454,7 @@ def build(bid: str, sid: str, which: int | None, body: dict) -> list[str]:
         t = T.create({"title": f"{b['title']} · {v['title']}", "narration": v["narration"],
                       "models": body.get("models") or [], "voice": body.get("voice"), "quality": body.get("quality"),
                       "prompt": body.get("prompt") or "", "language": sc["settings"].get("language") or "en",
-                      "part_seconds": body.get("part_seconds")})
+                      "part_seconds": body.get("part_seconds"), "auto_fix": body.get("auto_fix")})
         T.update(t["id"], lambda x: x.update(book={"id": bid, "title": b["title"], "script": sid, "video": k,
                                                    "pages": f"{sc['from']}-{sc['to']}"}))
         made.append((k, t["id"]))

@@ -2,7 +2,7 @@
 
 import { use, useCallback, useEffect, useMemo, useState } from "react";
 import { api, secs, usd } from "@/lib/api";
-import { PartSelect } from "@/lib/ui";
+import { AutoFix, PartSelect } from "@/lib/ui";
 import type { BookVideo, BookView, Config, ModelInfo, Script } from "@/lib/types";
 
 type Mode = "series" | "long" | "quick";
@@ -25,6 +25,7 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
   const [mode, setMode] = useState<Mode>("series");
   const [minutes, setMinutes] = useState(4);
   const [partSeconds, setPartSeconds] = useState(60);
+  const [autoFix, setAutoFix] = useState(true);
   const [language, setLanguage] = useState("en");
   const [notes, setNotes] = useState("");
   const [preview, setPreview] = useState<string | null>(null);
@@ -77,7 +78,7 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
   if (!book) return <div className="wrap">{err ? <div className="banner">{err}</div> : <p className="soft">Loading…</p>}</div>;
   const chars = preview?.length;
   const choices = Array.from(new Set([...(config?.models ?? []), ...picked]));
-  const build = { models: picked, voice, quality, part_seconds: partSeconds };
+  const build = { models: picked, voice, quality, part_seconds: partSeconds, auto_fix: autoFix };
 
   return (
     <>
@@ -184,6 +185,8 @@ export default function BookPage({ params }: { params: Promise<{ id: string }> }
                     <select value={voice} onChange={(e) => setVoice(e.target.value)}>{config?.voices.map((v) => <option key={v}>{v}</option>)}</select></div>
                   <div style={{ flex: 1, minWidth: 180 }}><label>Long videos</label>
                     <PartSelect value={partSeconds} onChange={setPartSeconds} /></div>
+                  <div style={{ flex: 1, minWidth: 200 }}><label>Auto fix</label>
+                    <AutoFix value={autoFix} onChange={setAutoFix} /></div>
                   <div style={{ flex: 1, minWidth: 140 }}><label>Render quality</label>
                     <select value={quality} onChange={(e) => setQuality(e.target.value)}>
                       <option value="l">480p (fastest)</option><option value="m">720p</option><option value="h">1080p (slow)</option>

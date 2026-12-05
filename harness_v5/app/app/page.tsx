@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, ago, usd } from "@/lib/api";
-import { PartSelect } from "@/lib/ui";
+import { AutoFix, PartSelect } from "@/lib/ui";
 import type { BookRow, Config, ModelInfo, Summary, TestRow } from "@/lib/types";
 
 const SAMPLE = `How can a pot of boiling water move a train?
@@ -38,6 +38,7 @@ export default function Home() {
   const [voice, setVoice] = useState("");
   const [quality, setQuality] = useState("m");
   const [partSeconds, setPartSeconds] = useState(60);
+  const [autoFix, setAutoFix] = useState(true);
   const [prompt, setPrompt] = useState("");
   const [showPrompt, setShowPrompt] = useState(false);
 
@@ -90,7 +91,7 @@ export default function Home() {
     try {
       const t = await api<{ id: string }>("tests", {
         method: "POST",
-        body: { title, narration, models: picked, voice, quality, part_seconds: partSeconds, prompt: prompt === config?.prompt ? "" : prompt },
+        body: { title, narration, models: picked, voice, quality, part_seconds: partSeconds, auto_fix: autoFix, prompt: prompt === config?.prompt ? "" : prompt },
       });
       window.location.href = `/t/${t.id}`;
     } catch (e) {
@@ -207,6 +208,8 @@ export default function Home() {
                     <label>Long videos</label>
                     <PartSelect value={partSeconds} onChange={setPartSeconds} />
                   </div>
+                  <div style={{ flex: 1, minWidth: 200 }}><label>Auto fix</label>
+                    <AutoFix value={autoFix} onChange={setAutoFix} /></div>
                   <div style={{ flex: 1, minWidth: 160 }}>
                     <label>Render quality</label>
                     <select value={quality} onChange={(e) => setQuality(e.target.value)}>

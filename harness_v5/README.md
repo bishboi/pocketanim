@@ -21,6 +21,11 @@ at the check, so it counts against the model's first try, and Fix once is told t
   once, told the whole narration and its own lines on its own clock; each is rendered by itself, held or cut to its
   exact length (so the joined video keeps in step with the voice), and the parts are joined. A failed part is fixed
   by itself (one call each), and each part's code can be edited.
+- **Auto fix** (on by default): a job, or a part of a long one, that fails at its check or render gets one fix call
+  with its error (a syntax error is shown with the lines round it), once, whatever comes of it. It is counted as a fix:
+  the first try stays as it was. Off: nothing is mended unless asked.
+- **Restarts**: a render the server was running when it stopped is started again from the code on disk when it comes
+  back (parts already rendered are kept); a call it was waiting on is marked failed (Fix calls again).
 - **Cut-off answers**: an answer that stops at the length limit is continued (`V5_CONTINUES`, 3) and counted.
 - **Transcript length** (a book's "Length"):
   - *several videos, each written by itself* (the default): one call plans the series (as many videos as the pages

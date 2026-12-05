@@ -113,6 +113,8 @@ class Handler(BaseHTTPRequestHandler):
                         j["has_video"] = (jd / "video.mp4").exists()
                         j["has_frames"] = (jd / "frames.jpg").exists()
                         j["has_code"] = (jd / "scene.py").exists() or (jd / "parts" / "1" / "scene.py").exists()
+                        for p in j.get("parts") or []:
+                            p["has_code"] = (jd / "parts" / str(p["k"]) / "scene.py").exists()
                     return self._json({"test": t, "status": T.status(t),
                                        "narration": (d / "narration.txt").read_text() if (d / "narration.txt").exists() else "",
                                        "lines": (words or {}).get("lines"), "seconds": (words or {}).get("seconds")})
@@ -131,7 +133,9 @@ class Handler(BaseHTTPRequestHandler):
                 if what == "fix" and method == "POST":
                     T.fix_once(tid, jid)
                 elif what == "render" and method == "POST":
-                    threading.Thread(target=T.render_job, args=(tid, jid, None, True), daemon=True).start()
+                    # (a test in parts: the parts whose video is missing or older than their code, then the join)
+                    threading.Thread(target=T.render_job, args=(tid, jid, None, b.get("force") is True),
+                                     daemon=True).start()
                 elif what == "code" and method == "PUT":
                     T.save_code(tid, jid, str(b.get("code") or ""), int(b["part"]) if b.get("part") else None)
                 elif what == "rate" and method == "POST":
@@ -207,7 +211,8 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=int(os.environ.get("V5_ENGINE_PORT", "8500")))
     a = ap.parse_args()
     T.RUNS.mkdir(parents=True, exist_ok=True)
-    T.restore()
+    for tid, jid in T.restore():                # renders a restart cut short, started again from their code
+        threading.Thread(target=T.render_job, args=(tid, jid), daemon=True).start()
     B.BOOKS.mkdir(parents=True, exist_ok=True)
     B.restore()
     print(f"harness v5 engine on http://127.0.0.1:{a.port} (keys from: {', '.join(Path(f).name for f in READ) or 'the environment'})",
